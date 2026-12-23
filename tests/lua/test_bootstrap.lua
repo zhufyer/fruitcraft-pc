@@ -52,7 +52,7 @@ local function run(case)
     contentWidth = 960, contentHeight = 640, pixelWidth = 1280, pixelHeight = 800,
     getCurrentStage = function() return { numChildren = case.stage_children or 3 } end,
   }
-  local docs = dir .. "/docs"
+  local docs = case.docs or (dir .. "/docs")
   sh("mkdir -p '" .. docs .. "'")
   _G.system = {
     DocumentsDirectory = "DOCS", ResourceDirectory = "RES",
@@ -65,7 +65,20 @@ local function run(case)
   _G.timer = { performWithDelay = function(ms, fn) delayed[#delayed + 1] = fn end }
   _G.Runtime = { addEventListener = function(_, name, fn) listeners[name] = fn end }
   _G.crypto = { md5 = "md5", digest = function(_, s) return "md5(" .. s .. ")" end }
-  package.loaded.lfs = { mkdir = function(p) os.execute("mkdir -p '" .. p .. "'") end }
+  package.loaded.lfs = {
+    mkdir = function(p) os.execute("mkdir -p '" .. p .. "'") end,
+    dir = function(p)
+      local h = io.popen("ls -a '" .. p .. "' 2>/dev/null")
+      local names = {}
+      for l in h:lines() do names[#names + 1] = l end
+      h:close()
+      local i = 0
+      return function() i = i + 1; return names[i] end
+    end,
+  }
+  local images = {}
+  _G.display.newImageRect = function(name, base) images[#images + 1] = { name, base }; return {} end
+  _G.display.save = function(obj, opts) images[#images + 1] = { opts.filename, opts.baseDir } end
   local requests = {}
   _G.network = { request = function(url, method, listener) requests[#requests + 1] = { url = url, listener = listener } end }
   -- what the engine left after running our config.lua
@@ -78,7 +91,7 @@ local function run(case)
   os.getenv = real_getenv
   return {
     ok = ok, err = err, dir = dir, alerts = alerts, exits = exits, listeners = listeners,
-    requests = requests, delayed = delayed, log = read(dir .. "/logs/fruitcraft-engine.log") or "",
+    requests = requests, delayed = delayed, images = images, docs = docs, log = read(dir .. "/logs/fruitcraft-engine.log") or "",
   }
 end
 
@@ -117,14 +130,54 @@ end
 
 -- 3. profile isolation
 do
-  local r = run({ env = { FRUITCRAFT_PROFILE = "3", FRUITCRAFT_PROFILE_ISOLATION = "1" } })
+  local docs = os.tmpname(); os.remove(docs)
+  local r = run({ docs = docs, env = { FRUITCRAFT_PROFILE = "3", FRUITCRAFT_PROFILE_ISOLATION = "1",
+    FRUITCRAFT_PROFILE_INFO = docs .. "/info.txt" } })
   check(r.ok, "isolated run ok: " .. tostring(r.err))
   check(system.pathForFile("save.json", system.DocumentsDirectory):find("fruitcraft%-profile%-3/save.json$") ~= nil,
     "profile 3 documents redirected")
   check(system.pathForFile("x.png", system.ResourceDirectory):find("fruitcraft%-profile") == nil, "resources untouched")
-  check(system.getInfo("deviceID") == "md5(REALDEVICE|fruitcraft-pc-profile-3)", "profile 3 device id salted")
-  local r2 = run({ env = { FRUITCRAFT_PROFILE = "3" } })
-  check(r2.ok and system.getInfo("deviceID") == "REALDEVICE", "no isolation without the flag (Linux)")
+  local id = system.getInfo("deviceID")
+  check(id:find("^md5%(REALDEVICE|3|") ~= nil, "new profile 3 gets a fresh device id: " .. id)
+  check(read(docs .. "/fruitcraft-profile-3/fruitcraft-pc-device.txt") == id, "device id kept in the profile folder")
+  display.newImageRect("ImageCache/a.png", system.DocumentsDirectory, 10, 10)
+  display.newImageRect("b.png", system.ResourceDirectory, 10, 10)
+  display.save({}, { filename = "shot.png", baseDir = system.DocumentsDirectory })
+  check(r.images[1][1] == "fruitcraft-profile-3/ImageCache/a.png", "newImageRect in Documents redirected")
+  check(r.images[2][1] == "b.png", "newImageRect in resources untouched")
+  check(r.images[3][1] == "fruitcraft-profile-3/shot.png", "display.save options redirected")
+  local info = read(docs .. "/info.txt") or ""
+  check(info:find("folder=" .. docs .. "/fruitcraft-profile-3", 1, true) and info:find("device=" .. id, 1, true),
+    "profile info written for the launcher")
+
+  local r2 = run({ docs = docs, env = { FRUITCRAFT_PROFILE = "3", FRUITCRAFT_PROFILE_ISOLATION = "1" } })
+  check(r2.ok and system.getInfo("deviceID") == id, "same device id on the next start")
+
+  -- a 0.2.x profile (save present, no id file) keeps its salted id
+  sh("mkdir -p '" .. docs .. "/fruitcraft-profile-2'")
+  write(docs .. "/fruitcraft-profile-2/settings.txt", '{"restoreKey":"abc"}')
+  run({ docs = docs, env = { FRUITCRAFT_PROFILE = "2", FRUITCRAFT_PROFILE_ISOLATION = "1" } })
+  check(system.getInfo("deviceID") == "md5(REALDEVICE|fruitcraft-pc-profile-2)", "0.2.x profile 2 keeps its device id")
+
+  -- profile 1: plain folder, real id written down
+  run({ docs = docs, env = { FRUITCRAFT_PROFILE = "1", FRUITCRAFT_PROFILE_ISOLATION = "1" } })
+  check(system.getInfo("deviceID") == "REALDEVICE", "profile 1 keeps the real device id")
+  check(system.pathForFile("s.txt", system.DocumentsDirectory) == docs .. "/s.txt", "profile 1 plain folder")
+  check(read(docs .. "/fruitcraft-pc-device.txt") == "REALDEVICE", "profile 1 id file")
+
+  -- restore from a launcher backup
+  local import = docs .. "/import"
+  sh("mkdir -p '" .. import .. "'")
+  write(import .. "/settings.txt", '{"restoreKey":"XYZ"}')
+  write(import .. "/fruitcraft-pc-device.txt", "restoreddevice")
+  run({ docs = docs, env = { FRUITCRAFT_PROFILE = "7", FRUITCRAFT_PROFILE_ISOLATION = "1",
+    FRUITCRAFT_PROFILE_IMPORT = import } })
+  check(read(docs .. "/fruitcraft-profile-7/settings.txt") == '{"restoreKey":"XYZ"}', "backup files moved in")
+  check(system.getInfo("deviceID") == "restoreddevice", "restored device id used")
+  check(read(import .. "/settings.txt") == nil, "import folder emptied")
+
+  local r3 = run({ env = { FRUITCRAFT_PROFILE = "3" } })
+  check(r3.ok and system.getInfo("deviceID") == "REALDEVICE", "no isolation without the flag (Linux)")
 end
 
 -- 4. network watchdog

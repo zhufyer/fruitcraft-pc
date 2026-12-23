@@ -15,6 +15,7 @@ pub enum ServerChoice {
 }
 
 impl ServerChoice {
+    #[allow(dead_code)] // tests
     pub const ALL: [ServerChoice; 3] =
         [ServerChoice::Iran, ServerChoice::Auto, ServerChoice::Global];
 

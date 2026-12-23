@@ -1,216 +1,349 @@
-//! Geometry of the picker window (client pixels) and hit testing.
-//! Everything is laid out right-to-left: profile 1 is the right-most card,
-//! «شروع» the right-most button, labels sit to the right of their controls.
+//! Geometry of the launcher window (client pixels) and hit testing.
+//!
+//! Right-to-left like a Persian app: the profiles sidebar is on the right,
+//! the tabs start at the right, labels sit to the right of their controls
+//! and the window buttons are at the top left. The big «بازی» button sits at
+//! the bottom left, where a right-to-left reading of the window ends.
+//!
+//! ```text
+//!  [x][-]          tabs  [تنظیمات][حساب][خانه] |  فروت‌کرفت PC (brand)
+//!  +---------------------------------------------+------------------+
+//!  | hero art, logo, headline, news cards        |  پروفایل‌ها       |
+//!  |   (or: account panel / settings panel)      |  profile rows    |
+//!  +---------------------------------------------+                  |
+//!  | [   بازی   ]   status        profile summary |  + پروفایل تازه  |
+//!  +---------------------------------------------+------------------+
+//! ```
+pub use crate::geom::Rect;
+use crate::graphics::GraphicsChoice;
 use crate::server::ServerChoice;
-use crate::settings::PROFILE_COUNT;
+use crate::settings::{WindowMode, MAX_PROFILES, WINDOW_SCALES};
 
-pub const WIDTH: i32 = 720;
-pub const HEIGHT: i32 = 492;
+pub const WIDTH: i32 = 1160;
+pub const HEIGHT: i32 = 680;
+pub const TITLE_H: i32 = 48;
+pub const SIDEBAR_W: i32 = 272;
+pub const MAIN_W: i32 = WIDTH - SIDEBAR_W;
+pub const BOTTOM_H: i32 = 112;
+pub const BOTTOM_Y: i32 = HEIGHT - BOTTOM_H;
+const PAD: i32 = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
+pub enum Tab {
+    Home,
+    Account,
+    Settings,
 }
 
-impl Rect {
-    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Rect {
-        Rect { x, y, w, h }
-    }
-    pub fn contains(&self, px: i32, py: i32) -> bool {
-        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
-    }
-    pub fn right(&self) -> i32 {
-        self.x + self.w
-    }
-    pub fn bottom(&self) -> i32 {
-        self.y + self.h
+impl Tab {
+    pub const ALL: [Tab; 3] = [Tab::Home, Tab::Account, Tab::Settings];
+    pub fn next(self) -> Tab {
+        match self {
+            Tab::Home => Tab::Account,
+            Tab::Account => Tab::Settings,
+            Tab::Settings => Tab::Home,
+        }
     }
 }
 
 /// Something clickable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
-    /// Profile card, 1-based.
-    Card(usize),
-    Start,
-    Create,
-    Quit,
+    Close,
+    Minimize,
+    Tab(Tab),
+    /// Profile row by list position (0 = top).
+    Profile(usize),
+    NewProfile,
+    Play,
     Server(ServerChoice),
-    /// Graphics toggle: automatic / software OpenGL ("safe graphics").
-    Graphics,
+    Graphics(GraphicsChoice),
+    Window(WindowMode),
+    Scale(u32),
+    SaveName,
+    CopyCode,
+    CopyDevice,
+    OpenFolder,
+    Backup,
+    Restore,
+    Delete,
+    OpenLogs,
 }
 
-pub const LOGO: Rect = Rect::new(0, 10, WIDTH, 92);
-pub const SUBTITLE: Rect = Rect::new(0, 104, WIDTH, 34);
+// ------------------------------------------------------------------ chrome
 
-const MARGIN: i32 = 36;
-const CARD_W: i32 = 150;
-const CARD_H: i32 = 142;
-const CARD_GAP: i32 = (WIDTH - 2 * MARGIN - 4 * CARD_W) / 3;
-const CARD_Y: i32 = 146;
+pub const TITLE_BAR: Rect = Rect::new(0, 0, WIDTH, TITLE_H);
+pub const CLOSE: Rect = Rect::new(0, 0, 50, 40);
+pub const MINIMIZE: Rect = Rect::new(50, 0, 50, 40);
+pub const BRAND: Rect = Rect::new(MAIN_W, 0, SIDEBAR_W, TITLE_H);
+pub const BRAND_ICON: Rect = Rect::new(WIDTH - 20 - 28, 10, 28, 28);
 
-pub fn card(n: usize) -> Rect {
-    debug_assert!((1..=PROFILE_COUNT).contains(&n));
-    let from_right = n as i32 - 1;
-    let x = WIDTH - MARGIN - CARD_W - from_right * (CARD_W + CARD_GAP);
-    Rect::new(x, CARD_Y, CARD_W, CARD_H)
-}
-
-const BTN_W: i32 = 200;
-const BTN_H: i32 = 54;
-const BTN_Y: i32 = 304;
-const BTN_GAP: i32 = (WIDTH - 2 * MARGIN - 3 * BTN_W) / 2;
-
-pub fn button(hit: Hit) -> Rect {
-    let slot = match hit {
-        Hit::Start => 0,
-        Hit::Create => 1,
-        _ => 2,
+pub fn tab(t: Tab) -> Rect {
+    let i = match t {
+        Tab::Home => 0,
+        Tab::Account => 1,
+        Tab::Settings => 2,
     };
+    Rect::new(MAIN_W - 24 - 100 - i * 100, 0, 100, TITLE_H)
+}
+
+// ------------------------------------------------------------------ sidebar
+
+pub const SIDEBAR: Rect = Rect::new(MAIN_W, TITLE_H, SIDEBAR_W, HEIGHT - TITLE_H);
+pub const SIDEBAR_HEADER: Rect = Rect::new(MAIN_W + 20, TITLE_H + 14, SIDEBAR_W - 40, 30);
+const ROW_Y: i32 = TITLE_H + 56;
+const ROW_H: i32 = 56;
+const ROW_GAP: i32 = 4;
+
+pub fn profile_row(i: usize) -> Rect {
     Rect::new(
-        WIDTH - MARGIN - BTN_W - slot * (BTN_W + BTN_GAP),
-        BTN_Y,
-        BTN_W,
-        BTN_H,
+        MAIN_W + 12,
+        ROW_Y + i as i32 * (ROW_H + ROW_GAP),
+        SIDEBAR_W - 24,
+        ROW_H,
     )
 }
 
-/// Row of label + control, centred, label on the right.
-const ROW_LABEL_W: i32 = 64;
-const ROW_GAP: i32 = 12;
-const ROW_CONTROL_W: i32 = 330;
-const ROW_X: i32 = (WIDTH - ROW_LABEL_W - ROW_GAP - ROW_CONTROL_W) / 2;
+pub fn row_avatar(row: Rect) -> Rect {
+    Rect::new(row.right() - 12 - 38, row.y + 9, 38, 38)
+}
 
-pub const NAME_Y: i32 = 376;
-pub const NAME_H: i32 = 30;
-pub const NAME_LABEL: Rect =
-    Rect::new(ROW_X + ROW_CONTROL_W + ROW_GAP, NAME_Y, ROW_LABEL_W, NAME_H);
-/// The native EDIT control.
-pub const NAME_EDIT: Rect = Rect::new(ROW_X, NAME_Y, ROW_CONTROL_W, NAME_H);
+pub fn row_name(row: Rect) -> Rect {
+    Rect::new(row.x + 10, row.y + 7, row.w - 10 - 12 - 38 - 12, 24)
+}
 
-pub const SERVER_Y: i32 = 418;
-pub const SERVER_H: i32 = 32;
-pub const SERVER_LABEL: Rect = Rect::new(
-    ROW_X + ROW_CONTROL_W + ROW_GAP,
-    SERVER_Y,
-    ROW_LABEL_W,
-    SERVER_H,
-);
-const PILL_GAP: i32 = 12;
-const PILL_W: i32 = (ROW_CONTROL_W - 2 * PILL_GAP) / 3;
+pub fn row_sub(row: Rect) -> Rect {
+    Rect::new(row.x + 10, row.y + 30, row.w - 10 - 12 - 38 - 12, 20)
+}
 
-/// Server pills, right to left: Iran, Auto, Global.
-pub fn server_pill(choice: ServerChoice) -> Rect {
-    let slot = match choice {
-        ServerChoice::Iran => 0,
-        ServerChoice::Auto => 1,
-        ServerChoice::Global => 2,
-    };
+pub const NEW_PROFILE: Rect = Rect::new(MAIN_W + 12, HEIGHT - 16 - 46, SIDEBAR_W - 24, 46);
+
+// ------------------------------------------------------------------ bottom bar
+
+pub const BOTTOM: Rect = Rect::new(0, BOTTOM_Y, MAIN_W, BOTTOM_H);
+pub const PLAY: Rect = Rect::new(PAD, BOTTOM_Y + 20, 250, 72);
+pub const SUMMARY_AVATAR: Rect = Rect::new(MAIN_W - PAD - 52, BOTTOM_Y + 22, 52, 52);
+pub const SUMMARY_NAME: Rect = Rect::new(320, BOTTOM_Y + 18, MAIN_W - PAD - 52 - 16 - 320, 30);
+pub const SUMMARY_LINE: Rect = Rect::new(320, BOTTOM_Y + 50, MAIN_W - PAD - 52 - 16 - 320, 22);
+pub const STATUS: Rect = Rect::new(320, BOTTOM_Y + 76, MAIN_W - PAD - 320, 22);
+
+// ------------------------------------------------------------------ home
+
+pub const HERO: Rect = Rect::new(0, TITLE_H, MAIN_W, BOTTOM_Y - TITLE_H);
+pub const LOGO: Rect = Rect::new(MAIN_W - PAD - 330, TITLE_H + 34, 330, 92);
+pub const HERO_TITLE: Rect = Rect::new(PAD, TITLE_H + 140, MAIN_W - 2 * PAD, 46);
+pub const HERO_TEXT: Rect = Rect::new(PAD + 200, TITLE_H + 188, MAIN_W - 2 * PAD - 200, 56);
+pub const NEWS_TAG: Rect = Rect::new(PAD, TITLE_H + 290, MAIN_W - 2 * PAD, 24);
+const NEWS_GAP: i32 = 16;
+const NEWS_W: i32 = (MAIN_W - 2 * PAD - 2 * NEWS_GAP) / 3;
+
+pub fn news_card(i: usize) -> Rect {
+    let x = MAIN_W - PAD - NEWS_W - i as i32 * (NEWS_W + NEWS_GAP);
+    Rect::new(x, TITLE_H + 322, NEWS_W, 162)
+}
+
+// ------------------------------------------------------------------ account
+
+pub const ACC_TITLE: Rect = Rect::new(PAD, TITLE_H + 24, MAIN_W - 2 * PAD, 40);
+pub const ACC_SUB: Rect = Rect::new(PAD, TITLE_H + 64, MAIN_W - 2 * PAD, 24);
+pub const NAME_LABEL: Rect = Rect::new(MAIN_W - PAD - 220, TITLE_H + 104, 220, 24);
+pub const NAME_BOX: Rect = Rect::new(MAIN_W - PAD - 470, TITLE_H + 130, 470, 42);
+pub const SAVE_NAME: Rect = Rect::new(MAIN_W - PAD - 470 - 12 - 130, TITLE_H + 130, 130, 42);
+pub const CARD_CODE: Rect = Rect::new(PAD, TITLE_H + 190, MAIN_W - 2 * PAD, 84);
+pub const CARD_DEVICE: Rect = Rect::new(PAD, TITLE_H + 284, MAIN_W - 2 * PAD, 66);
+pub const CARD_FOLDER: Rect = Rect::new(PAD, TITLE_H + 360, MAIN_W - 2 * PAD, 66);
+
+/// Small button at the left end of an account card.
+pub fn card_button(card: Rect) -> Rect {
+    Rect::new(card.x + 14, card.y + (card.h - 38) / 2, 110, 38)
+}
+
+/// Label (top) and value (below) areas of an account card.
+pub fn card_label(card: Rect) -> Rect {
+    Rect::new(card.x + 140, card.y + 8, card.w - 140 - 18, 24)
+}
+
+pub fn card_value(card: Rect) -> Rect {
+    Rect::new(card.x + 140, card.y + 32, card.w - 140 - 18, card.h - 40)
+}
+
+pub const BACKUP: Rect = Rect::new(MAIN_W - PAD - 170, TITLE_H + 444, 170, 44);
+pub const RESTORE: Rect = Rect::new(MAIN_W - PAD - 170 - 12 - 190, TITLE_H + 444, 190, 44);
+pub const DELETE: Rect = Rect::new(PAD, TITLE_H + 444, 150, 44);
+
+// ------------------------------------------------------------------ settings
+
+pub const SET_TITLE: Rect = Rect::new(PAD, TITLE_H + 24, MAIN_W - 2 * PAD, 40);
+const SET_ROW_Y: i32 = TITLE_H + 82;
+const SET_ROW_H: i32 = 84;
+
+/// Setting rows: 0 server, 1 graphics, 2 window mode, 3 window size.
+pub fn setting_row(i: usize) -> Rect {
     Rect::new(
-        ROW_X + ROW_CONTROL_W - PILL_W - slot * (PILL_W + PILL_GAP),
-        SERVER_Y,
-        PILL_W,
-        SERVER_H,
+        PAD,
+        SET_ROW_Y + i as i32 * SET_ROW_H,
+        MAIN_W - 2 * PAD,
+        SET_ROW_H - 8,
     )
 }
 
-/// Graphics toggle, bottom-left corner of the server row.
-pub const GRAPHICS: Rect = Rect::new(14, SERVER_Y, ROW_X - 28, SERVER_H);
+pub fn setting_label(row: Rect) -> Rect {
+    Rect::new(row.x + 420, row.y + 10, row.w - 420 - 16, 28)
+}
 
-pub const STATUS: Rect = Rect::new(0, 458, WIDTH, 28);
+pub fn setting_sub(row: Rect) -> Rect {
+    Rect::new(row.x + 420, row.y + 38, row.w - 420 - 16, 22)
+}
 
-pub fn hit_test(x: i32, y: i32) -> Option<Hit> {
-    for n in 1..=PROFILE_COUNT {
-        if card(n).contains(x, y) {
-            return Some(Hit::Card(n));
+/// Segment `i` of `n` of a row's control (segment 0 is the right-most).
+pub fn segment(row: Rect, i: usize, n: usize) -> Rect {
+    let total = 380;
+    let w = total / n as i32;
+    let right = row.x + 16 + total;
+    Rect::new(right - (i as i32 + 1) * w, row.y + (row.h - 42) / 2, w, 42)
+}
+
+pub const ABOUT: Rect = Rect::new(PAD, TITLE_H + 430, MAIN_W - 2 * PAD, 24);
+pub const OPEN_LOGS: Rect = Rect::new(PAD, TITLE_H + 462, 170, 40);
+
+pub const SERVERS: [ServerChoice; 3] =
+    [ServerChoice::Iran, ServerChoice::Auto, ServerChoice::Global];
+pub const GRAPHICS: [GraphicsChoice; 2] = [GraphicsChoice::Auto, GraphicsChoice::Software];
+pub const WINDOWS: [WindowMode; 2] = [WindowMode::Fullscreen, WindowMode::Windowed];
+
+/// Everything clickable on a tab, with its rectangle.
+pub fn hits(tab: Tab, profiles: usize, can_create: bool) -> Vec<(Hit, Rect)> {
+    let mut v = vec![
+        (Hit::Close, CLOSE),
+        (Hit::Minimize, MINIMIZE),
+        (Hit::Play, PLAY),
+    ];
+    for t in Tab::ALL {
+        v.push((Hit::Tab(t), self::tab(t)));
+    }
+    for i in 0..profiles.min(MAX_PROFILES) {
+        v.push((Hit::Profile(i), profile_row(i)));
+    }
+    if can_create {
+        v.push((Hit::NewProfile, NEW_PROFILE));
+    }
+    match tab {
+        Tab::Home => {}
+        Tab::Account => {
+            v.push((Hit::SaveName, SAVE_NAME));
+            v.push((Hit::CopyCode, card_button(CARD_CODE)));
+            v.push((Hit::CopyDevice, card_button(CARD_DEVICE)));
+            v.push((Hit::OpenFolder, card_button(CARD_FOLDER)));
+            v.push((Hit::Backup, BACKUP));
+            v.push((Hit::Restore, RESTORE));
+            v.push((Hit::Delete, DELETE));
+        }
+        Tab::Settings => {
+            for (i, s) in SERVERS.iter().enumerate() {
+                v.push((Hit::Server(*s), segment(setting_row(0), i, SERVERS.len())));
+            }
+            for (i, g) in GRAPHICS.iter().enumerate() {
+                v.push((
+                    Hit::Graphics(*g),
+                    segment(setting_row(1), i, GRAPHICS.len()),
+                ));
+            }
+            for (i, w) in WINDOWS.iter().enumerate() {
+                v.push((Hit::Window(*w), segment(setting_row(2), i, WINDOWS.len())));
+            }
+            for (i, s) in WINDOW_SCALES.iter().enumerate() {
+                v.push((
+                    Hit::Scale(*s),
+                    segment(setting_row(3), i, WINDOW_SCALES.len()),
+                ));
+            }
+            v.push((Hit::OpenLogs, OPEN_LOGS));
         }
     }
-    for b in [Hit::Start, Hit::Create, Hit::Quit] {
-        if button(b).contains(x, y) {
-            return Some(b);
-        }
-    }
-    if GRAPHICS.contains(x, y) {
-        return Some(Hit::Graphics);
-    }
-    ServerChoice::ALL
+    v
+}
+
+pub fn hit_test(x: i32, y: i32, tab: Tab, profiles: usize, can_create: bool) -> Option<Hit> {
+    hits(tab, profiles, can_create)
         .into_iter()
-        .find(|c| server_pill(*c).contains(x, y))
-        .map(Hit::Server)
+        .find(|(_, r)| r.contains(x, y))
+        .map(|(h, _)| h)
 }
 
-/// Keyboard navigation in an RTL row: Left moves to the next profile
-/// (further left on screen), Right to the previous one. Wraps around.
-pub fn next_profile(current: usize, left_arrow: bool) -> usize {
-    let n = PROFILE_COUNT;
-    if left_arrow {
-        current % n + 1
-    } else {
-        (current + n - 2) % n + 1
-    }
+/// The title bar drags the window (except where something is clickable).
+pub fn is_caption(x: i32, y: i32) -> bool {
+    TITLE_BAR.contains(x, y)
 }
-
-// RTL: labels sit to the right of their controls.
-const _: () = assert!(NAME_LABEL.x > NAME_EDIT.x && SERVER_LABEL.x > NAME_EDIT.x);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn inside(r: Rect) -> bool {
-        r.x >= 0 && r.y >= 0 && r.right() <= WIDTH && r.bottom() <= HEIGHT
+        r.x >= 0 && r.y >= 0 && r.right() <= WIDTH && r.bottom() <= HEIGHT && r.w > 0 && r.h > 0
     }
 
     #[test]
     fn everything_fits_and_nothing_overlaps() {
-        let mut rects: Vec<Rect> = (1..=4).map(card).collect();
-        rects.extend([Hit::Start, Hit::Create, Hit::Quit].map(button));
-        rects.extend(ServerChoice::ALL.map(server_pill));
-        rects.extend([NAME_LABEL, NAME_EDIT, SERVER_LABEL, GRAPHICS, STATUS]);
-        for (i, a) in rects.iter().enumerate() {
-            assert!(inside(*a), "{a:?} outside the window");
-            for b in rects.iter().skip(i + 1) {
-                let overlap =
-                    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
-                assert!(!overlap, "{a:?} overlaps {b:?}");
+        for tab in Tab::ALL {
+            let hs = hits(tab, MAX_PROFILES, true);
+            for (i, (h, r)) in hs.iter().enumerate() {
+                assert!(inside(*r), "{h:?} {r:?} outside the window");
+                for (h2, r2) in &hs[i + 1..] {
+                    assert!(!r.overlaps(r2), "{h:?} {r:?} overlaps {h2:?} {r2:?}");
+                }
             }
+        }
+        // the sidebar rows end above the «new profile» button
+        assert!(profile_row(MAX_PROFILES - 1).bottom() < NEW_PROFILE.y);
+        // the main panels stay above the bottom bar
+        for r in [
+            news_card(0),
+            BACKUP,
+            DELETE,
+            OPEN_LOGS,
+            setting_row(3),
+            CARD_FOLDER,
+        ] {
+            assert!(r.bottom() <= BOTTOM_Y, "{r:?} runs into the bottom bar");
+        }
+        for r in [news_card(2), SAVE_NAME, PLAY] {
+            assert!(r.right() <= MAIN_W && r.x >= 0);
         }
     }
 
     #[test]
     fn right_to_left_order() {
-        assert!(card(1).x > card(2).x && card(2).x > card(3).x && card(3).x > card(4).x);
-        assert!(button(Hit::Start).x > button(Hit::Create).x);
-        assert!(button(Hit::Create).x > button(Hit::Quit).x);
-        assert!(server_pill(ServerChoice::Iran).x > server_pill(ServerChoice::Global).x);
+        assert!(tab(Tab::Home).x > tab(Tab::Account).x);
+        assert!(tab(Tab::Account).x > tab(Tab::Settings).x);
+        assert!(news_card(0).x > news_card(1).x);
+        let row = setting_row(0);
+        assert!(segment(row, 0, 3).x > segment(row, 1, 3).x);
     }
 
     #[test]
-    fn hits() {
-        let c = card(3);
-        assert_eq!(hit_test(c.x + 5, c.y + 5), Some(Hit::Card(3)));
-        let s = button(Hit::Start);
-        assert_eq!(hit_test(s.x + s.w / 2, s.y + s.h / 2), Some(Hit::Start));
-        let p = server_pill(ServerChoice::Auto);
+    fn hit_testing() {
+        let c = profile_row(2);
         assert_eq!(
-            hit_test(p.x + 1, p.y + 1),
-            Some(Hit::Server(ServerChoice::Auto))
+            hit_test(c.x + 5, c.y + 5, Tab::Home, 4, true),
+            Some(Hit::Profile(2))
         );
+        assert_eq!(hit_test(c.x + 5, c.y + 5, Tab::Home, 2, true), None);
         assert_eq!(
-            hit_test(GRAPHICS.x + 2, GRAPHICS.y + 2),
-            Some(Hit::Graphics)
+            hit_test(PLAY.x + 1, PLAY.y + 1, Tab::Settings, 1, true),
+            Some(Hit::Play)
         );
-        assert_eq!(hit_test(1, 1), None);
-    }
-
-    #[test]
-    fn arrows_follow_the_screen() {
-        assert_eq!(next_profile(1, true), 2);
-        assert_eq!(next_profile(4, true), 1);
-        assert_eq!(next_profile(1, false), 4);
-        assert_eq!(next_profile(3, false), 2);
+        let s = segment(setting_row(0), 2, 3);
+        assert_eq!(
+            hit_test(s.x + 3, s.y + 3, Tab::Settings, 1, true),
+            Some(Hit::Server(ServerChoice::Global))
+        );
+        assert_eq!(hit_test(s.x + 3, s.y + 3, Tab::Home, 1, true), None);
+        assert_eq!(
+            hit_test(NEW_PROFILE.x + 2, NEW_PROFILE.y + 2, Tab::Home, 1, false),
+            None
+        );
+        assert!(is_caption(400, 10));
+        assert_eq!(Tab::Settings.next(), Tab::Home);
     }
 }

@@ -4,6 +4,9 @@
 -- window is landscape and the content is letterboxed into it.
 -- defaultViewWidth/Height are given in portrait terms (Solar2D swaps them for
 -- a landscape app): 720 x 1280 = a 1280 x 720 window before maximizing.
+-- The Windows launcher (0.2.2+) then removes the title bar and places the
+-- window itself: borderless full screen, or a large borderless window
+-- (FRUITCRAFT_WINDOW). Started without the launcher it is a maximized window.
 settings = {
   orientation = {
     default = "landscapeRight",

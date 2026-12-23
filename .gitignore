@@ -1,6 +1,7 @@
 # build output
 /dist/
 /launcher/windows/target/
+/installer/windows/target/
 *.zip
 
 # runtime files written next to the launchers / game during local runs

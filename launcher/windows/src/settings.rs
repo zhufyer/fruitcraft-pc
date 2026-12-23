@@ -1,109 +1,225 @@
-//! Launcher state on disk, compatible with 0.1.x:
+//! Launcher state on disk, compatible with 0.1.x / 0.2.x:
 //!
 //! ```text
-//! %APPDATA%\Fruitcraft\lastprofile.txt        "1".."4"
-//! %APPDATA%\Fruitcraft\server.txt             "mycountry" | "auto" | "global"
-//! %APPDATA%\Fruitcraft\graphics.txt           "auto" | "software"   (0.2.1+)
-//! %APPDATA%\Fruitcraft\profiles\pN\profile.txt  profile name (file = created)
+//! %APPDATA%\Fruitcraft\lastprofile.txt          selected profile id
+//! %APPDATA%\Fruitcraft\server.txt               "mycountry" | "auto" | "global"
+//! %APPDATA%\Fruitcraft\graphics.txt             "auto" | "software"   (0.2.1+)
+//! %APPDATA%\Fruitcraft\window.txt               "fullscreen" | "windowed" [scale %] (0.2.2+)
+//! %APPDATA%\Fruitcraft\profiles\pN\profile.txt  profile N's name (file = profile exists)
+//! %APPDATA%\Fruitcraft\profiles\pN\profile.deleted.txt
+//!                                               a removed profile (its game data is kept)
+//! %APPDATA%\Fruitcraft\profiles\pN\game.txt     written by the game: save folder, device id
+//! %APPDATA%\Fruitcraft\profiles\pN\import\      backup files the game moves in at its next start
 //! ```
+//! Profile ids are never reused, so a new profile is always a new game account
+//! (the game keeps profile N's save in `Documents\fruitcraft-profile-N`).
 use crate::graphics::GraphicsChoice;
 use crate::server::ServerChoice;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub const PROFILE_COUNT: usize = 4;
+/// Most profiles the launcher shows at once.
+pub const MAX_PROFILES: usize = 8;
 /// Longest profile name accepted (characters).
 pub const MAX_NAME_CHARS: usize = 32;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// How the game window is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowMode {
+    /// Borderless, covering the whole screen.
+    Fullscreen,
+    /// Borderless 16:9 window, `scale` percent of the work area.
+    Windowed,
+}
+
+impl WindowMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WindowMode::Fullscreen => "fullscreen",
+            WindowMode::Windowed => "windowed",
+        }
+    }
+    pub fn parse(s: &str) -> Option<WindowMode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fullscreen" | "full" => Some(WindowMode::Fullscreen),
+            "windowed" | "window" => Some(WindowMode::Windowed),
+            _ => None,
+        }
+    }
+}
+
+/// Window sizes offered for the windowed mode (percent of the work area).
+pub const WINDOW_SCALES: [u32; 3] = [70, 85, 100];
+pub const DEFAULT_SCALE: u32 = 85;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
-    /// `None` = the slot was never created.
-    pub name: Option<String>,
+    pub id: usize,
+    /// May be empty (0.1.x created unnamed profiles).
+    pub name: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct Settings {
     dir: PathBuf,
-    /// Selected profile, 1..=4.
+    /// Selected profile id.
     pub selected: usize,
     pub server: ServerChoice,
     pub graphics: GraphicsChoice,
-    pub profiles: [Profile; PROFILE_COUNT],
+    pub window: WindowMode,
+    pub window_scale: u32,
+    /// Existing profiles, ordered by id.
+    pub profiles: Vec<Profile>,
 }
 
 impl Settings {
     /// Reads everything below `dir`; missing or broken files fall back to
-    /// defaults instead of failing.
+    /// defaults instead of failing. Never writes.
     pub fn load(dir: &Path) -> Settings {
-        let selected = read_trimmed(&dir.join("lastprofile.txt"))
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|n| (1..=PROFILE_COUNT).contains(n))
-            .unwrap_or(1);
         let server = read_trimmed(&dir.join("server.txt"))
             .and_then(|s| ServerChoice::parse(&s))
             .unwrap_or(ServerChoice::Auto);
         let graphics = read_trimmed(&dir.join("graphics.txt"))
             .and_then(|s| GraphicsChoice::parse(&s))
             .unwrap_or(GraphicsChoice::Auto);
-        let mut profiles: [Profile; PROFILE_COUNT] = Default::default();
-        for (i, p) in profiles.iter_mut().enumerate() {
-            let file = profile_file(dir, i + 1);
+        let (window, window_scale) = read_trimmed(&dir.join("window.txt"))
+            .map(|s| {
+                let mut parts = s.split_whitespace();
+                let mode = parts
+                    .next()
+                    .and_then(WindowMode::parse)
+                    .unwrap_or(WindowMode::Fullscreen);
+                let scale = parts
+                    .next()
+                    .and_then(|p| p.parse::<u32>().ok())
+                    .filter(|p| WINDOW_SCALES.contains(p))
+                    .unwrap_or(DEFAULT_SCALE);
+                (mode, scale)
+            })
+            .unwrap_or((WindowMode::Fullscreen, DEFAULT_SCALE));
+        let mut profiles = Vec::new();
+        for id in profile_ids(dir) {
+            let file = profile_file(dir, id);
             if file.is_file() {
                 let name = read_trimmed(&file)
                     .map(|s| clean_name(&s))
                     .unwrap_or_default();
-                p.name = Some(name);
+                profiles.push(Profile { id, name });
             }
         }
+        profiles.sort_by_key(|p| p.id);
+        profiles.truncate(MAX_PROFILES);
+        let wanted =
+            read_trimmed(&dir.join("lastprofile.txt")).and_then(|s| s.parse::<usize>().ok());
+        let selected = wanted
+            .filter(|id| profiles.iter().any(|p| p.id == *id))
+            .or_else(|| profiles.first().map(|p| p.id))
+            .unwrap_or(1);
         Settings {
             dir: dir.to_path_buf(),
             selected,
             server,
             graphics,
+            window,
+            window_scale,
             profiles,
         }
     }
 
-    #[allow(dead_code)] // used by tests and diagnostics
+    #[allow(dead_code)] // tests and diagnostics
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// Name to show for a profile slot (1-based).
-    pub fn display_name(&self, n: usize) -> Option<&str> {
-        self.profiles[n - 1]
-            .name
-            .as_deref()
-            .filter(|s| !s.is_empty())
+    pub fn profile(&self, id: usize) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.id == id)
     }
 
-    pub fn is_created(&self, n: usize) -> bool {
-        self.profiles[n - 1].name.is_some()
+    pub fn exists(&self, id: usize) -> bool {
+        self.profile(id).is_some()
     }
 
-    /// First slot that was never created.
-    pub fn first_free(&self) -> Option<usize> {
-        (1..=PROFILE_COUNT).find(|&n| !self.is_created(n))
+    /// Position of a profile in the list.
+    pub fn index_of(&self, id: usize) -> Option<usize> {
+        self.profiles.iter().position(|p| p.id == id)
     }
 
-    /// Creates or renames profile `n` and writes it to disk.
-    pub fn save_profile(&mut self, n: usize, name: &str) -> io::Result<()> {
+    pub fn can_create(&self) -> bool {
+        self.profiles.len() < MAX_PROFILES
+    }
+
+    /// Next id never used before (deleted profiles keep theirs).
+    pub fn next_id(&self) -> usize {
+        let on_disk = profile_ids(&self.dir).into_iter().max().unwrap_or(0);
+        let loaded = self.profiles.iter().map(|p| p.id).max().unwrap_or(0);
+        on_disk.max(loaded) + 1
+    }
+
+    /// Creates profile 1 when there is none yet (first start).
+    pub fn ensure_one(&mut self, default_name: &str) -> io::Result<()> {
+        if self.profiles.is_empty() {
+            let id = self.create_profile(default_name)?;
+            self.save_selected(id)?;
+        }
+        Ok(())
+    }
+
+    /// Creates a new profile (= a new game account) and returns its id.
+    pub fn create_profile(&mut self, name: &str) -> io::Result<usize> {
+        if !self.can_create() {
+            return Err(io::Error::other("too many profiles"));
+        }
+        let id = self.next_id();
+        self.write_profile(id, name)?;
+        Ok(id)
+    }
+
+    pub fn rename_profile(&mut self, id: usize, name: &str) -> io::Result<()> {
+        if !self.exists(id) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such profile"));
+        }
+        self.write_profile(id, name)
+    }
+
+    fn write_profile(&mut self, id: usize, name: &str) -> io::Result<()> {
         let name = clean_name(name);
-        let file = profile_file(&self.dir, n);
+        let file = profile_file(&self.dir, id);
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::write(&file, name.as_bytes())?;
-        self.profiles[n - 1].name = Some(name);
+        match self.profiles.iter_mut().find(|p| p.id == id) {
+            Some(p) => p.name = name,
+            None => {
+                self.profiles.push(Profile { id, name });
+                self.profiles.sort_by_key(|p| p.id);
+            }
+        }
         Ok(())
     }
 
-    pub fn save_selected(&mut self, n: usize) -> io::Result<()> {
-        assert!((1..=PROFILE_COUNT).contains(&n));
-        self.selected = n;
+    /// Removes a profile from the launcher. Its game data stays on disk (the
+    /// id is never reused), so a backup or the recovery code can bring the
+    /// account back. The last profile cannot be removed.
+    pub fn delete_profile(&mut self, id: usize) -> io::Result<()> {
+        if self.profiles.len() <= 1 {
+            return Err(io::Error::other("the last profile cannot be removed"));
+        }
+        let file = profile_file(&self.dir, id);
+        fs::rename(&file, file.with_file_name("profile.deleted.txt"))?;
+        self.profiles.retain(|p| p.id != id);
+        if self.selected == id {
+            let first = self.profiles[0].id;
+            self.save_selected(first)?;
+        }
+        Ok(())
+    }
+
+    pub fn save_selected(&mut self, id: usize) -> io::Result<()> {
+        self.selected = id;
         fs::create_dir_all(&self.dir)?;
-        fs::write(self.dir.join("lastprofile.txt"), n.to_string())
+        fs::write(self.dir.join("lastprofile.txt"), id.to_string())
     }
 
     pub fn save_graphics(&mut self, choice: GraphicsChoice) -> io::Result<()> {
@@ -117,12 +233,54 @@ impl Settings {
         fs::create_dir_all(&self.dir)?;
         fs::write(self.dir.join("server.txt"), choice.as_str())
     }
+
+    pub fn save_window(&mut self, mode: WindowMode, scale: u32) -> io::Result<()> {
+        self.window = mode;
+        if WINDOW_SCALES.contains(&scale) {
+            self.window_scale = scale;
+        }
+        fs::create_dir_all(&self.dir)?;
+        fs::write(
+            self.dir.join("window.txt"),
+            format!("{} {}", mode.as_str(), self.window_scale),
+        )
+    }
+
+    /// `profiles\pN` (launcher-side files of profile N).
+    pub fn profile_dir(&self, id: usize) -> PathBuf {
+        self.dir.join("profiles").join(format!("p{id}"))
+    }
+
+    /// File the game writes for the launcher (save folder, device id).
+    pub fn game_info_file(&self, id: usize) -> PathBuf {
+        self.profile_dir(id).join("game.txt")
+    }
+
+    /// Folder with restored backup files the game moves in at its next start.
+    pub fn import_dir(&self, id: usize) -> PathBuf {
+        self.profile_dir(id).join("import")
+    }
 }
 
-fn profile_file(dir: &Path, n: usize) -> PathBuf {
+fn profile_file(dir: &Path, id: usize) -> PathBuf {
     dir.join("profiles")
-        .join(format!("p{n}"))
+        .join(format!("p{id}"))
         .join("profile.txt")
+}
+
+/// Every `profiles\pN` folder id on disk (existing or deleted profiles).
+fn profile_ids(dir: &Path) -> Vec<usize> {
+    let Ok(rd) = fs::read_dir(dir.join("profiles")) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.strip_prefix('p')?.parse::<usize>().ok()
+        })
+        .filter(|&id| id >= 1)
+        .collect()
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {
@@ -162,7 +320,10 @@ mod tests {
         let s = Settings::load(&d);
         assert_eq!(s.selected, 1);
         assert_eq!(s.server, ServerChoice::Auto);
-        assert_eq!(s.first_free(), Some(1));
+        assert_eq!(s.window, WindowMode::Fullscreen);
+        assert_eq!(s.window_scale, DEFAULT_SCALE);
+        assert!(s.profiles.is_empty());
+        assert_eq!(s.next_id(), 1);
         assert!(!d.exists(), "loading must not create anything");
     }
 
@@ -170,23 +331,31 @@ mod tests {
     fn roundtrip_and_legacy_files() {
         let d = tmp("rt");
         fs::create_dir_all(d.join("profiles/p2")).unwrap();
+        fs::create_dir_all(d.join("profiles/p3")).unwrap();
         fs::write(d.join("lastprofile.txt"), "3\r\n").unwrap();
         fs::write(d.join("server.txt"), "2").unwrap(); // 0.1.13 digit format
         fs::write(d.join("profiles/p2/profile.txt"), "\u{feff}علی\n").unwrap();
+        fs::write(d.join("profiles/p3/profile.txt"), "").unwrap();
         let mut s = Settings::load(&d);
         assert_eq!(s.selected, 3);
         assert_eq!(s.server, ServerChoice::Global);
-        assert_eq!(s.display_name(2), Some("علی"));
-        assert!(s.is_created(2) && !s.is_created(1));
-        assert_eq!(s.first_free(), Some(1));
+        assert_eq!(s.profile(2).unwrap().name, "علی");
+        assert_eq!(s.profile(3).unwrap().name, "");
+        assert!(!s.exists(1));
 
-        s.save_profile(4, "  سارا\n\tتست ").unwrap();
-        s.save_selected(4).unwrap();
+        let id = s.create_profile("  سارا\n\tتست ").unwrap();
+        assert_eq!(id, 4);
+        s.save_selected(id).unwrap();
         s.save_server(ServerChoice::Iran).unwrap();
+        s.save_window(WindowMode::Windowed, 70).unwrap();
         let again = Settings::load(&d);
-        assert_eq!(again.display_name(4), Some("سارا  تست"));
+        assert_eq!(again.profile(4).unwrap().name, "سارا  تست");
         assert_eq!(again.selected, 4);
         assert_eq!(again.server, ServerChoice::Iran);
+        assert_eq!(
+            (again.window, again.window_scale),
+            (WindowMode::Windowed, 70)
+        );
         assert_eq!(
             fs::read_to_string(d.join("server.txt")).unwrap(),
             "mycountry"
@@ -195,14 +364,50 @@ mod tests {
     }
 
     #[test]
-    fn bad_values_fall_back() {
+    fn delete_keeps_ids_unique() {
+        let d = tmp("del");
+        let mut s = Settings::load(&d);
+        s.ensure_one("پروفایل ۱").unwrap();
+        assert_eq!(s.profiles.len(), 1);
+        assert!(s.delete_profile(1).is_err(), "last profile stays");
+        let b = s.create_profile("b").unwrap();
+        let c = s.create_profile("c").unwrap();
+        assert_eq!((b, c), (2, 3));
+        s.save_selected(c).unwrap();
+        s.delete_profile(c).unwrap();
+        assert_eq!(s.selected, 1, "selection moves to the first profile");
+        assert!(d.join("profiles/p3/profile.deleted.txt").is_file());
+        let mut again = Settings::load(&d);
+        assert_eq!(again.profiles.len(), 2);
+        assert_eq!(
+            again.create_profile("d").unwrap(),
+            4,
+            "deleted ids are not reused"
+        );
+        again.rename_profile(2, "bb").unwrap();
+        assert_eq!(Settings::load(&d).profile(2).unwrap().name, "bb");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn limit_and_bad_values() {
         let d = tmp("bad");
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("lastprofile.txt"), "9").unwrap();
         fs::write(d.join("server.txt"), "??").unwrap();
-        let s = Settings::load(&d);
+        fs::write(d.join("window.txt"), "windowed 33").unwrap();
+        let mut s = Settings::load(&d);
         assert_eq!(s.selected, 1);
         assert_eq!(s.server, ServerChoice::Auto);
+        assert_eq!(
+            (s.window, s.window_scale),
+            (WindowMode::Windowed, DEFAULT_SCALE)
+        );
+        for i in 0..MAX_PROFILES {
+            s.create_profile(&format!("p{i}")).unwrap();
+        }
+        assert!(!s.can_create());
+        assert!(s.create_profile("x").is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 

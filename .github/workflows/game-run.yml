@@ -6,7 +6,7 @@ name: game-run
 #   * wine:    ubuntu runner, Wine + Xvfb
 on:
   push:
-    branches: ["wip/**", "rewrite-v0.2.0"]
+    branches: ["wip/**", "rewrite-v0.2.0", "v0.2.2"]
     paths: ["game/**", "tests/game-run/**", "scripts/fetch-softgl.sh", ".github/workflows/game-run.yml"]
   workflow_dispatch:
 

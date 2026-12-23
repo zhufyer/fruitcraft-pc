@@ -1,10 +1,13 @@
 //! Fruitcraft PC launcher for Windows.
 //!
-//! * profile picker with four profiles, drawn right-to-left with the game's
-//!   own splash art and fonts
+//! * borderless dark launcher window, right-to-left, with the game's own art
+//!   and the Vazirmatn font: profiles sidebar, home / account / settings tabs
+//! * every profile is a separate game account (own save folder and device id);
+//!   the account tab shows its recovery code and backs it up / restores it
 //! * server switch: Iran / Auto / Global (`FRUITCRAFT_SERVER` for the game)
 //! * starts the Solar2D runtime (`engine\Corona.Shell.exe data\main.lua`),
-//!   keeps an eye on its window, and returns to the picker when it exits
+//!   makes its window borderless (full screen or a large window, F11 toggles)
+//!   with Fruitcraft's icon, and comes back when the game exits
 //! * software OpenGL fallback (`engine-softgl\`, Mesa llvmpipe) when the PC has
 //!   no OpenGL 2.1 driver, chosen automatically or by the player
 //! * logs to `fruitcraft.log`
@@ -16,11 +19,14 @@
 // The shared modules are only used by the Windows front end.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod account;
 mod art;
+mod geom;
 mod graphics;
 mod layout;
 mod log;
 mod paths;
+mod placement;
 mod server;
 mod settings;
 mod strings;

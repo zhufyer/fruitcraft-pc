@@ -1,32 +1,37 @@
 #!/usr/bin/env bash
 # Builds the release zips from the repository.
 #
-#   scripts/package.sh [--exe path/to/Fruitcraft.exe] [--out dir] [--version X.Y.Z]
-#                      [--only windows|linux]
+#   scripts/package.sh [--exe path/to/Fruitcraft.exe] [--setup path/to/fruitcraft-setup.exe]
+#                      [--out dir] [--version X.Y.Z] [--only windows|linux]
 #
-# Without --exe the Windows launcher is cross-compiled first
-# (rustup target x86_64-pc-windows-gnu + mingw-w64 are required).
+# Without --exe / --setup the Windows launcher and the setup program are
+# cross-compiled first (rustup target x86_64-pc-windows-gnu + mingw-w64).
 #
 # Output:
 #   <out>/fruitcraft-v<version>-windows.zip   Fruitcraft/ {Fruitcraft.exe, engine/, engine-softgl/, data/, docs}
 #     engine-softgl/ = engine/ + Mesa llvmpipe opengl32.dll (scripts/fetch-softgl.sh),
 #     used by the launcher when the PC has no OpenGL 2.1 driver
+#   <out>/fruitcraft-setup-program.exe        the setup program without its package;
+#     CI (Windows) replaces the engine icon, re-zips and appends the zip:
+#     scripts/make-setup.py -> fruitcraft-v<version>-setup.exe
 #   <out>/fruitcraft-v<version>-linux.zip     Fruitcraft/ {Fruitcraft, fruitcraft.py, labels/, game/{engine,data}, docs}
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/dist"
 EXE=""
+SETUP=""
 ONLY=""
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/launcher/windows/Cargo.toml" | head -n1)"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --exe) EXE="$2"; shift 2 ;;
+    --setup) SETUP="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
     --only) ONLY="$2"; shift 2 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -44,8 +49,14 @@ if [ "$ONLY" != "linux" ] && [ -z "$EXE" ]; then
   TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/launcher/windows/target}"
   EXE="$TARGET_DIR/x86_64-pc-windows-gnu/release/Fruitcraft.exe"
 fi
+if [ "$ONLY" != "linux" ] && [ -z "$SETUP" ]; then
+  (cd "$ROOT/installer/windows" && cargo build --release --locked --target x86_64-pc-windows-gnu)
+  TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/installer/windows/target}"
+  SETUP="$TARGET_DIR/x86_64-pc-windows-gnu/release/fruitcraft-setup.exe"
+fi
 if [ "$ONLY" != "linux" ]; then
   [ -f "$EXE" ] || { echo "launcher not found: $EXE" >&2; exit 1; }
+  [ -f "$SETUP" ] || { echo "setup program not found: $SETUP" >&2; exit 1; }
   "$ROOT/scripts/fetch-softgl.sh" "$ROOT/game/softgl"
 fi
 
@@ -77,8 +88,10 @@ cp "$ROOT/docs/MESA-LICENSE.txt" "$W/engine-softgl/MESA-LICENSE.txt"
 cp "$ROOT/docs/MESA-LICENSE.txt" "$W/"
 cp "$ROOT/docs/README-windows.txt" "$W/README.txt"
 cp "$ROOT/LICENSE-Solar2D.txt" "$ROOT/NOTICE.md" "$W/"
+cp "$ROOT/launcher/windows/res/fonts/OFL-Vazirmatn.txt" "$W/OFL-Vazirmatn.txt"
 rm -f "$WZIP"
 (cd "$STAGE/windows" && zip -q -r -9 -X "$WZIP" Fruitcraft)
+cp "$SETUP" "$OUT/fruitcraft-setup-program.exe"
 fi
 
 # ---------------------------------------------------------------- Linux

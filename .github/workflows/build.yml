@@ -25,8 +25,16 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
           python3 -m pip install --user --quiet ruff
 
-      - name: Rust - format, lint, unit tests
+      - name: Rust launcher - format, lint, unit tests
         working-directory: launcher/windows
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --release --target x86_64-pc-windows-gnu -- -D warnings
+          cargo test --locked
+
+      - name: Rust installer - format, lint, unit tests
+        working-directory: installer/windows
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
@@ -35,13 +43,20 @@ jobs:
 
       - name: Python - lint and unit tests
         run: |
-          python3 -m ruff check --select E,F,W,B --line-length 120 launcher/linux
+          python3 -m ruff check --select E,F,W,B --line-length 120 launcher/linux scripts/make-setup.py
           python3 -m unittest discover -s launcher/linux/tests -v
 
       - name: Lua bootstrap tests
         run: |
           for f in game/data/main.lua game/data/config.lua game/data/build.settings $(find game/data/plugin -name '*.lua'); do luac5.1 -p "$f"; done
           lua5.1 tests/lua/test_bootstrap.lua
+
+      - name: Original game files unchanged
+        run: |
+          # every .lu chunk and asset must match the reference list (only the
+          # desktop bootstrap and settings files are ours)
+          sha256sum -c tests/original-files.sha256 --quiet
+          echo "$(wc -l < tests/original-files.sha256) original files verified"
 
       - name: Package
         run: |
@@ -50,61 +65,96 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          name: fruitcraft-staging
+          path: dist/*
+          retention-days: 14
+
+  windows-package:
+    name: Windows package and setup
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+            launcher/windows/res
+            installer/windows/Cargo.toml
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fruitcraft-staging
+          path: staging
+
+      - name: Fruitcraft icon for the engine (Solar2D shell)
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path installer/windows/Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Invoke-WebRequest -Uri https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe -OutFile rcedit.exe
+          $h = (Get-FileHash rcedit.exe -Algorithm SHA256).Hash
+          if ($h -ne "3E7801DB1A5EDBEC91B49A24A094AAD776CB4515488EA5A4CA2289C400EADE2A") { throw "rcedit hash $h" }
+          Expand-Archive "staging/fruitcraft-v$v-windows.zip" -DestinationPath stage
+          foreach ($e in "stage/Fruitcraft/engine/Corona.Shell.exe", "stage/Fruitcraft/engine-softgl/Corona.Shell.exe") {
+            $before = (Get-FileHash $e).Hash
+            ./rcedit.exe $e --set-icon launcher/windows/res/fruitcraft.ico
+            if ($LASTEXITCODE -ne 0) { throw "rcedit failed on $e" }
+            Write-Host "$e : $before -> $((Get-FileHash $e).Hash)"
+          }
+
+      - name: Zip and setup
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          python scripts/make-setup.py zip stage "dist/fruitcraft-v$env:VERSION-windows.zip"
+          python scripts/make-setup.py setup staging/fruitcraft-setup-program.exe "dist/fruitcraft-v$env:VERSION-windows.zip" "dist/fruitcraft-v$env:VERSION-setup.exe"
+          Copy-Item "staging/fruitcraft-v$env:VERSION-linux.zip" dist/
+          Push-Location dist
+          Get-ChildItem -File | Sort-Object Name | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name } |
+            Set-Content -Encoding ascii "fruitcraft-v$env:VERSION-SHA256SUMS.txt"
+          Get-Content "fruitcraft-v$env:VERSION-SHA256SUMS.txt"
+          Pop-Location
+
+      - uses: actions/upload-artifact@v4
+        with:
           name: fruitcraft-packages
           path: dist/*
           retention-days: 14
 
   windows-smoke:
-    name: smoke test on Windows
-    needs: build
+    name: smoke test on Windows (setup, launcher, game)
+    needs: windows-package
     runs-on: windows-2022
+    timeout-minutes: 40
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests/windows
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v4
         with:
           name: fruitcraft-packages
           path: dist
 
-      - name: Extract the Windows package
+      - name: Bigger screen
         shell: pwsh
+        continue-on-error: true
         run: |
-          $zip = Get-ChildItem dist -Filter '*-windows.zip' | Select-Object -First 1
-          Expand-Archive $zip.FullName -DestinationPath smoke
-          Get-ChildItem smoke/Fruitcraft | Format-Table Name, Length
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 
-      - name: Run launcher, start the game, take screenshots
+      - name: Setup, launcher and game
         shell: pwsh
-        # The runner has no GPU (Windows' GDI OpenGL 1.1 only): the launcher must
-        # notice that by itself and start engine-softgl (Mesa llvmpipe).
         run: |
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          function Shot($name) {
-            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-            $bmp.Save("shots/$name.png")
-          }
-          New-Item -ItemType Directory shots | Out-Null
-          $dir = Resolve-Path smoke/Fruitcraft
-          $p = Start-Process -FilePath "$dir/Fruitcraft.exe" -WorkingDirectory $dir -PassThru
-          Start-Sleep 8
-          Shot "1-picker"
-          $ws = New-Object -ComObject WScript.Shell
-          [void]$ws.AppActivate($p.Id)
-          Start-Sleep 1
-          $ws.SendKeys("{ENTER}")
-          Start-Sleep 40
-          Shot "2-game"
-          Start-Sleep 40
-          Shot "3-game-later"
-          Get-Process Corona.Shell -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Responding
-          Get-Process Corona.Shell -ErrorAction SilentlyContinue | Stop-Process -Force
-          Start-Sleep 5
-          Shot "4-back-to-picker"
-          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-          Write-Host "---- fruitcraft.log"; Get-Content "$dir/fruitcraft.log" -ErrorAction SilentlyContinue
-          Write-Host "---- fruitcraft-engine.log"; Get-Content "$dir/fruitcraft-engine.log" -ErrorAction SilentlyContinue
-          Copy-Item "$dir/*.log" shots/ -ErrorAction SilentlyContinue
+          $setup = Get-ChildItem dist -Filter '*-setup.exe' | Select-Object -First 1
+          tests/windows/smoke.ps1 -Setup $setup.FullName -Out shots
+          $code = $LASTEXITCODE
+          Write-Host "---- fruitcraft.log"; Get-Content shots/fruitcraft.log -ErrorAction SilentlyContinue
+          Write-Host "---- fruitcraft-engine.log (tail)"; Get-Content shots/fruitcraft-engine.log -ErrorAction SilentlyContinue | Select-Object -Last 150
+          exit $code
 
       - uses: actions/upload-artifact@v4
         if: always()

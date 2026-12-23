@@ -33,6 +33,7 @@ impl GraphicsChoice {
         }
     }
 
+    #[allow(dead_code)] // tests
     pub fn toggled(self) -> GraphicsChoice {
         match self {
             GraphicsChoice::Auto => GraphicsChoice::Software,

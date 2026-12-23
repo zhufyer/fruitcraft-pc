@@ -1,5 +1,47 @@
 # Changelog
 
+## v0.2.2 - new launcher, accounts per profile, borderless game, installer
+
+**Launcher (Windows)**
+* Redesigned: borderless dark window (rounded corners on Windows 11), right
+  to left, the game's own splash art and logo, Vazirmatn font (OFL, embedded).
+  Profiles sidebar, tabs «خانه / حساب / تنظیمات», big «بازی» button, news and
+  version info, segmented settings. Keyboard: Enter play, Ctrl+Tab tabs,
+  Up/Down profiles, Ctrl+N new profile.
+* Up to eight profiles; ids are never reused, so a new profile is always a
+  new game account.
+
+**Accounts**
+* Every profile is its own account: own save folder and own device id
+  (`fruitcraft-pc-device.txt`, kept with the save, so it travels with a
+  backup). Profile 1 and the 0.2.x profiles 2-4 keep their saves and ids.
+* All engine calls that take the Documents folder are redirected per profile
+  (0.2.x only redirected `pathForFile`, so downloaded card images of profiles
+  2-4 went to the wrong folder).
+* Account tab: recovery code (`restoreKey` from the game's `settings.txt`),
+  device id and save folder (copy / open), backup to `*.fcbackup`, restore
+  into a new profile, remove a profile (its data stays on disk).
+
+**Game window**
+* No title bar: borderless full screen or a large 16:9 window (70/85/100 %),
+  chosen in the launcher; F11 in the game switches.
+* Fruitcraft's icon on the window and the task bar (window icon set by the
+  launcher; the Solar2D shell's icon resource replaced at packaging time).
+
+**Installer**
+* New `fruitcraft-v0.2.2-setup.exe`: borderless setup window (welcome,
+  options, install, finish), per-user install without admin rights into
+  `%LOCALAPPDATA%\Programs\Fruitcraft PC`, desktop / start menu shortcuts,
+  uninstall entry in "Installed apps", "launch now". Silent:
+  `--silent [--dir D] [--no-shortcuts]`, `uninstall.exe --uninstall --silent`.
+  Game saves are kept on uninstall.
+
+**Build and tests**
+* CI checks that all 2750 original game files stay byte-identical
+  (`tests/original-files.sha256`), builds the setup on a Windows runner and
+  runs `tests/windows/smoke.ps1` (silent install/uninstall, setup pages,
+  launcher tabs, game to ChooseDeck borderless, second profile = second account).
+
 ## v0.2.1 - the game runs on PCs without a graphics driver
 
 **Graphics**

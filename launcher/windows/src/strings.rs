@@ -2,44 +2,128 @@
 //! shapes and orders it with DT_RTLREADING / MB_RTLREADING).
 
 pub const APP: &str = "Fruitcraft";
+pub const BRAND: &str = "فروت‌کرفت";
+pub const BRAND_SUB: &str = "PC";
 
-pub const SUBTITLE: &str = "انتخاب پروفایل و شروع بازی";
-pub const EMPTY: &str = "خالی";
-pub const START: &str = "شروع";
-pub const CREATE: &str = "ساخت پروفایل";
-pub const QUIT: &str = "خروج";
-pub const NAME_LABEL: &str = "نام:";
-pub const SERVER_LABEL: &str = "سرور:";
+pub const TAB_HOME: &str = "خانه";
+pub const TAB_ACCOUNT: &str = "حساب";
+pub const TAB_SETTINGS: &str = "تنظیمات";
+
+pub const PROFILES: &str = "پروفایل‌ها";
+pub const NEW_PROFILE: &str = "+  پروفایل تازه";
+pub const PROFILE_SUB_NEW: &str = "حساب تازه · هنوز بازی نشده";
+pub const PROFILE_SUB_READY: &str = "حساب جدا · کد بازیابی دارد";
+pub const PROFILE_SUB_PLAYED: &str = "حساب جدا";
+
+pub const PLAY: &str = "بازی";
+pub const PLAYING: &str = "در حال اجرا…";
+pub const CHECKING: &str = "در حال بررسی…";
+
+pub const HERO_TITLE: &str = "نبرد میوه‌ها، حالا روی کامپیوتر";
+pub const HERO_TEXT: &str =
+    "همان بازی اصلی فروت‌کرفت، بدون تغییر، با پنجرهٔ بزرگ و بی‌حاشیه. هر پروفایل یک حساب جدای بازی است.";
+pub const NEWS_TAG: &str = "تازه‌های ۰٫۲٫۲";
+pub const NEWS: [(&str, &str); 3] = [
+    (
+        "پنجرهٔ بزرگ و بی‌حاشیه",
+        "تمام‌صفحه یا پنجرهٔ بزرگ، بدون نوار عنوان و با آیکون خود فروت‌کرفت. F11 در بازی جابه‌جا می‌کند.",
+    ),
+    (
+        "هر پروفایل، یک حساب",
+        "پروفایل تازه یعنی حساب تازه. کد بازیابی هر حساب را ببین، کپی کن و از آن پشتیبان بگیر.",
+    ),
+    (
+        "نصب‌کنندهٔ تازه",
+        "نصب برای کاربر خودت بدون نیاز به مدیر سیستم، با میانبر و حذف از تنظیمات ویندوز.",
+    ),
+];
+
+pub const ACCOUNT_TITLE_PREFIX: &str = "حساب";
+pub const ACCOUNT_SUB: &str =
+    "هر پروفایل یک حساب جدای بازی است. کد بازیابی را جایی امن نگه دار یا از حساب پشتیبان بگیر.";
+pub const NAME_LABEL: &str = "نام پروفایل";
+pub const SAVE_NAME: &str = "ذخیرهٔ نام";
+pub const RESTORE_KEY: &str = "کد بازیابی حساب";
+pub const RESTORE_KEY_NONE: &str = "هنوز ساخته نشده؛ یک بار بازی را با این پروفایل اجرا کن.";
+pub const DEVICE_ID: &str = "شناسهٔ دستگاه این حساب";
+pub const DEVICE_NONE: &str = "بعد از اولین اجرای بازی ساخته می‌شود.";
+pub const SAVE_FOLDER: &str = "پوشهٔ ذخیرهٔ بازی";
+pub const SAVE_FOLDER_NONE: &str = "هنوز ساخته نشده.";
+pub const COPY: &str = "کپی";
+pub const OPEN: &str = "باز کردن";
+pub const BACKUP: &str = "پشتیبان‌گیری";
+pub const RESTORE: &str = "بازیابی از پشتیبان";
+pub const DELETE: &str = "حذف پروفایل";
+pub const COPIED: &str = "کپی شد.";
+pub const NAME_SAVED: &str = "نام ذخیره شد.";
+pub const PENDING_RESTORE: &str = "پشتیبان آماده است و در اجرای بعدی بازی وارد می‌شود.";
+
+pub const SETTINGS_TITLE: &str = "تنظیمات";
+pub const SET_SERVER: &str = "سرور بازی";
+pub const SET_SERVER_SUB: &str = "خودکار: بر اساس ساعت کامپیوتر و پاسخ سرورها";
 pub const SERVER_IRAN: &str = "ایران";
 pub const SERVER_AUTO: &str = "خودکار";
 pub const SERVER_GLOBAL: &str = "جهانی";
-pub const GRAPHICS_AUTO: &str = "گرافیک: خودکار";
-pub const GRAPHICS_SOFTWARE: &str = "گرافیک: ایمن";
-pub const STATUS_SOFTWARE_GL: &str =
-    "کارت گرافیک این کامپیوتر OpenGL 2.1 ندارد؛ بازی با گرافیک ایمن (نرم‌افزاری) اجرا می‌شود…";
-pub const HINT: &str = "Enter: شروع    Esc: خروج    چپ و راست: انتخاب پروفایل";
+pub const SET_GRAPHICS: &str = "گرافیک";
+pub const SET_GRAPHICS_SUB: &str = "ایمن: اجرای نرم‌افزاری برای کارت گرافیک قدیمی";
+pub const GRAPHICS_AUTO: &str = "خودکار";
+pub const GRAPHICS_SAFE: &str = "ایمن";
+pub const SET_WINDOW: &str = "حالت نمایش";
+pub const SET_WINDOW_SUB: &str = "بدون نوار عنوان؛ F11 در بازی بین این دو جابه‌جا می‌کند";
+pub const WINDOW_FULL: &str = "تمام‌صفحه";
+pub const WINDOW_WINDOWED: &str = "پنجرهٔ بزرگ";
+pub const SET_SCALE: &str = "اندازهٔ پنجره";
+pub const SET_SCALE_SUB: &str = "برای حالت «پنجرهٔ بزرگ»، نسبت به صفحه";
+pub const OPEN_LOGS: &str = "پوشهٔ لاگ‌ها";
 
+pub fn about(version: &str) -> String {
+    format!(
+        "Fruitcraft PC نسخهٔ {} · پورت غیررسمی برای کامپیوتر؛ بازی، طراحی و سرورها متعلق به TOD Studio",
+        persian_number(version)
+    )
+}
+
+pub fn summary(server: &str, graphics: &str, window: &str) -> String {
+    format!("سرور {server}  ·  گرافیک {graphics}  ·  {window}")
+}
+
+pub const STATUS_READY: &str = "آماده";
 pub const STATUS_PROBING: &str = "در حال بررسی اتصال به سرور…";
-pub const STATUS_STARTING: &str = "در حال اجرای بازی…";
-pub const STATUS_ENDED: &str = "بازی بسته شد. برای بازی دوباره «شروع» را بزن.";
+pub const STATUS_STARTING: &str = "بازی در حال اجراست…";
+pub const STATUS_SOFTWARE_GL: &str =
+    "کارت گرافیک این کامپیوتر OpenGL 2.1 ندارد؛ بازی با گرافیک ایمن اجرا می‌شود…";
+pub const STATUS_ENDED: &str = "بازی بسته شد.";
 
 pub const BTN_OK: &str = "باشه";
 pub const BTN_CANCEL: &str = "انصراف";
 pub const BTN_RUN_ANYWAY: &str = "اجرا";
 pub const BTN_BACK: &str = "بازگشت";
+pub const BTN_DELETE: &str = "حذف";
+pub const BTN_RESTORE: &str = "بازیابی";
 
 pub fn profile_title(n: usize) -> String {
     format!("پروفایل {}", persian_digits(n))
 }
 
 pub fn persian_digits(n: usize) -> String {
-    n.to_string()
-        .chars()
-        .map(|c| match c.to_digit(10) {
-            Some(d) => char::from_u32(0x06F0 + d).unwrap_or(c),
-            None => c,
+    persian_number(&n.to_string())
+}
+
+/// ASCII digits to Persian digits, '.' to the Persian decimal separator.
+pub fn persian_number(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '.' => '٫',
+            c => match c.to_digit(10) {
+                Some(d) => char::from_u32(0x06F0 + d).unwrap_or(c),
+                None => c,
+            },
         })
         .collect()
+}
+
+pub fn profile_count(n: usize, max: usize) -> String {
+    format!("{} از {}", persian_digits(n), persian_digits(max))
 }
 
 pub fn server_unreachable(host: &str) -> String {
@@ -52,7 +136,44 @@ pub fn server_unreachable(host: &str) -> String {
 }
 
 pub const ALL_PROFILES_EXIST: &str =
-    "هر چهار پروفایل ساخته شده‌اند.\n\nیکی را انتخاب کن؛ برای تغییر نامش، نام تازه را بنویس و «شروع» را بزن.";
+    "بیشتر از هشت پروفایل نمی‌شود ساخت.\n\nاگر پروفایلی را لازم نداری، اول از آن پشتیبان بگیر و بعد حذفش کن.";
+
+pub fn confirm_delete(name: &str) -> String {
+    format!(
+        "پروفایل «{name}» از لانچر حذف شود؟\n\n\
+         اطلاعات بازی روی کامپیوتر می‌ماند، ولی برای برگرداندن این حساب به پشتیبان یا کد بازیابی‌اش نیاز داری.\n\
+         اگر هنوز پشتیبان نگرفته‌ای، «انصراف» را بزن و اول پشتیبان بگیر."
+    )
+}
+
+pub const LAST_PROFILE: &str = "آخرین پروفایل را نمی‌شود حذف کرد.";
+
+pub fn confirm_restore(name: &str, key: Option<&str>) -> String {
+    let key = key
+        .map(|k| format!("\nکد بازیابی: {k}"))
+        .unwrap_or_default();
+    format!(
+        "یک پروفایل تازه با نام «{name}» از این پشتیبان ساخته شود؟{key}\n\n\
+         حساب در اولین اجرای بازی با این پروفایل برمی‌گردد."
+    )
+}
+
+pub fn backup_saved(path: &str) -> String {
+    format!("پشتیبان ذخیره شد:\n{path}\n\nاین فایل حساب بازی توست؛ آن را با کسی به اشتراک نگذار.")
+}
+
+pub const BACKUP_NOTHING: &str =
+    "این پروفایل هنوز اطلاعاتی برای پشتیبان‌گیری ندارد. یک بار بازی را با آن اجرا کن.";
+
+pub fn backup_failed(err: &str) -> String {
+    format!("پشتیبان‌گیری انجام نشد:\n{err}")
+}
+
+pub fn restore_failed(err: &str) -> String {
+    format!("این فایل پشتیبان خوانده نشد:\n{err}")
+}
+
+pub const BACKUP_FILTER_NAME: &str = "پشتیبان فروت‌کرفت (*.fcbackup)";
 
 pub fn game_crashed(code: i64, log_dir: &str) -> String {
     format!(
@@ -72,13 +193,13 @@ pub fn game_hung(log_dir: &str) -> String {
 }
 
 pub fn engine_start_failed(err: &str) -> String {
-    format!("موتور بازی اجرا نشد:\n{err}\n\nکل پوشه را از فایل zip دوباره استخراج کن.")
+    format!("موتور بازی اجرا نشد:\n{err}\n\nبازی را دوباره نصب کن.")
 }
 
 pub fn install_broken(detail: &str) -> String {
     format!(
         "فایل‌های بازی کامل نیستند:\n{detail}\n\n\
-         فایل zip را در یک پوشهٔ خالی استخراج کن و Fruitcraft.exe را از همان‌جا اجرا کن."
+         بازی را دوباره نصب کن، یا فایل zip را در یک پوشهٔ خالی استخراج کن و Fruitcraft.exe را از همان‌جا اجرا کن."
     )
 }
 
@@ -104,5 +225,7 @@ mod tests {
     fn digits() {
         assert_eq!(persian_digits(1234), "۱۲۳۴");
         assert_eq!(profile_title(3), "پروفایل ۳");
+        assert_eq!(persian_number("0.2.2"), "۰٫۲٫۲");
+        assert!(about("0.2.2").contains("۰٫۲٫۲"));
     }
 }

@@ -10,12 +10,17 @@
 --                          (global.fruitcraft.co). Unset: keep the game's own
 --                          choice from config.lu (based on the timezone).
 --    FRUITCRAFT_LOGDIR     folder for fruitcraft-engine.log
---    FRUITCRAFT_PROFILE    launcher profile number 1..4 (logged)
+--    FRUITCRAFT_PROFILE    launcher profile id (1, 2, 3, ...)
 --    FRUITCRAFT_PROFILE_ISOLATION
---                          "1": profiles 2..4 get their own save folder and
---                          device id (used on Windows, where all profiles
---                          share one engine sandbox; the Linux launcher gives
---                          each profile its own Wine prefix instead).
+--                          "1": every profile is its own game account: own
+--                          save folder and own device id (used on Windows,
+--                          where all profiles share one engine sandbox; the
+--                          Linux launcher gives each profile its own Wine
+--                          prefix instead). See "Profile isolation" below.
+--    FRUITCRAFT_PROFILE_INFO / FRUITCRAFT_PROFILE_IMPORT
+--                          launcher <-> bootstrap files (see below)
+--    FRUITCRAFT_WINDOW     "fullscreen" | "windowed" (logged; the launcher
+--                          places the borderless window itself)
 --
 --  Proven desktop fixes kept from 0.1.x (do not "simplify" them away):
 --    * Lua 5.1 engine: loadstring + read("*a") (no load(string), no read("a"))
@@ -177,42 +182,175 @@ application = application or {}
 application.content = DESKTOP_CONTENT or application.content
 
 -- ---------------------------------------------------------------------------
--- Profile isolation (Windows launcher): profiles 2..4 get their own save
--- folder inside the engine's Documents directory and their own device id.
--- Profile 1 keeps the plain folder and id, so saves from 0.1.x stay intact.
+-- Profile isolation (Windows launcher): every launcher profile is its own
+-- game account.
+--   * profile 1 keeps the plain Documents folder (saves from 0.1.x/0.2.x stay
+--     where they were), profile N >= 2 uses Documents/fruitcraft-profile-N
+--   * every engine API that takes system.DocumentsDirectory is redirected
+--     (pathForFile, newImage(Rect), loadRemoteImage, network.download, ...)
+--   * device id: kept per profile in fruitcraft-pc-device.txt inside the
+--     profile folder, so a backup restores the same account on another PC.
+--     First run: profile 1 and existing 0.2.x profiles keep the id they had,
+--     a brand-new profile gets a fresh random one (= a new account).
+--   * FRUITCRAFT_PROFILE_IMPORT: folder with files restored from a launcher
+--     backup; they are moved into the profile folder before the game starts
+--   * FRUITCRAFT_PROFILE_INFO: file the bootstrap writes for the launcher
+--     (profile folder and device id), so it can show the recovery code
 -- ---------------------------------------------------------------------------
+local DEVICE_FILE = "fruitcraft-pc-device.txt"
 do
   local profile = tonumber(getenv("FRUITCRAFT_PROFILE") or "")
-  fclog("boot", "profile=" .. tostring(profile))
-  if getenv("FRUITCRAFT_PROFILE_ISOLATION") == "1" and profile and profile >= 2 and profile <= 4 then
+  fclog("boot", "profile=" .. tostring(profile) .. " window=" .. tostring(getenv("FRUITCRAFT_WINDOW")))
+  if getenv("FRUITCRAFT_PROFILE_ISOLATION") == "1" and profile and profile >= 1 and profile == math.floor(profile) then
     local ok, err = pcall(function()
-      local docs = system.pathForFile("", system.DocumentsDirectory)
-      local sub = "fruitcraft-profile-" .. profile
-      local lfs = require("lfs")
-      lfs.mkdir(docs .. "/" .. sub)
-
+      local DOCS = system.DocumentsDirectory
       local orig_path = system.pathForFile
-      system.pathForFile = function(name, base)
-        if base == system.DocumentsDirectory then
-          if name == nil or name == "" then
-            return orig_path(sub, base)
-          end
-          return orig_path(sub .. "/" .. name, base)
-        end
-        return orig_path(name, base)
+      local root = orig_path("", DOCS) or ""
+      root = root:gsub("[/\\]+$", "")
+      local sub = profile >= 2 and ("fruitcraft-profile-" .. profile) or ""
+      local folder = root
+      if sub ~= "" then
+        local lfs = require("lfs")
+        lfs.mkdir(root .. "/" .. sub)
+        folder = root .. "/" .. sub
+      end
+      local function prefixed(name)
+        if sub == "" then return name end
+        if name == nil or name == "" then return sub end
+        return sub .. "/" .. name
       end
 
-      local orig_info = system.getInfo
-      local salted
-      system.getInfo = function(key, ...)
-        local v = orig_info(key, ...)
-        if key == "deviceID" and type(v) == "string" then
-          if not salted then
-            salted = crypto.digest(crypto.md5, v .. "|fruitcraft-pc-profile-" .. profile)
+      -- restored backup files (written by the launcher) go in first
+      local import = getenv("FRUITCRAFT_PROFILE_IMPORT")
+      if import and import ~= "" then
+        local lfs = require("lfs")
+        local moved = 0
+        local okd, iter, state = pcall(lfs.dir, import)
+        if okd then
+          for name in iter, state do
+            if name ~= "." and name ~= ".." and not name:find("[/\\]") then
+              local data = read_file(import .. "/" .. name)
+              if data then
+                local f = io.open(folder .. "/" .. name, "wb")
+                if f then
+                  f:write(data)
+                  f:close()
+                  os.remove(import .. "/" .. name)
+                  moved = moved + 1
+                end
+              end
+            end
           end
-          return salted
+          os.remove(import)
         end
-        return v
+        fclog("boot", "restored " .. moved .. " file(s) from the launcher backup")
+      end
+
+      if sub ~= "" then
+        system.pathForFile = function(name, base)
+          if base == DOCS then return orig_path(prefixed(name), base) end
+          return orig_path(name, base)
+        end
+        -- any other call that names the Documents folder: the argument right
+        -- before it is the file name ({filename=, baseDir=} tables too)
+        local function rewrite(...)
+          local n = select("#", ...)
+          local args = { ... }
+          for i = 1, n do
+            local v = args[i]
+            if v == DOCS and i > 1 and type(args[i - 1]) == "string" then
+              args[i - 1] = prefixed(args[i - 1])
+            elseif type(v) == "table" and v.baseDir == DOCS and type(v.filename) == "string" then
+              local copy = {}
+              for k, x in pairs(v) do copy[k] = x end
+              copy.filename = prefixed(v.filename)
+              args[i] = copy
+            end
+          end
+          return n, args
+        end
+        local function wrap(lib, name)
+          local t = _G[lib]
+          local fn = type(t) == "table" and t[name] or nil
+          if type(fn) ~= "function" then return end
+          t[name] = function(...)
+            local n, args = rewrite(...)
+            return fn(unpack(args, 1, n))
+          end
+        end
+        for _, pair in ipairs({
+          { "display", "newImage" }, { "display", "newImageRect" }, { "display", "loadRemoteImage" },
+          { "display", "save" }, { "graphics", "newImageSheet" }, { "graphics", "newMask" },
+          { "audio", "loadSound" }, { "audio", "loadStream" }, { "media", "playSound" },
+          { "media", "playVideo" }, { "network", "download" },
+        }) do
+          wrap(pair[1], pair[2])
+        end
+        if type(network) == "table" and type(network.request) == "function" then
+          local orig_request = network.request
+          network.request = function(url, method, listener, params)
+            local r = type(params) == "table" and params.response or nil
+            if type(r) == "table" and r.baseDirectory == DOCS and type(r.filename) == "string" then
+              local p2, r2 = {}, {}
+              for k, x in pairs(params) do p2[k] = x end
+              for k, x in pairs(r) do r2[k] = x end
+              r2.filename = prefixed(r.filename)
+              p2.response = r2
+              params = p2
+            end
+            return orig_request(url, method, listener, params)
+          end
+        end
+      end
+
+      -- the profile's device id
+      local orig_info = system.getInfo
+      local real = orig_info("deviceID")
+      real = type(real) == "string" and real or ""
+      local id = (read_file(folder .. "/" .. DEVICE_FILE) or ""):match("^%s*(.-)%s*$")
+      if id == "" or #id > 200 or id:find("[\r\n]") then id = nil end
+      local origin = "file"
+      if not id then
+        local crypto = package.loaded.crypto or rawget(_G, "crypto")
+        if type(crypto) ~= "table" then
+          local okc, c = pcall(require, "crypto")
+          crypto = okc and c or nil
+        end
+        local function md5(s)
+          if crypto and crypto.digest then return crypto.digest(crypto.md5, s) end
+          return nil
+        end
+        local had_save = read_file(folder .. "/settings.txt") ~= nil
+        if profile == 1 then
+          id, origin = real, "engine"
+        elseif had_save then
+          id, origin = md5(real .. "|fruitcraft-pc-profile-" .. profile), "0.2.x"
+        else
+          math.randomseed(os.time() + math.floor((os.clock() * 1000000) % 1000000))
+          id = md5(table.concat({ real, profile, os.time(), os.clock(), tostring({}), math.random(), math.random() }, "|"))
+          origin = "new"
+        end
+        if id and id ~= "" then
+          local f = io.open(folder .. "/" .. DEVICE_FILE, "wb")
+          if f then f:write(id) f:close() end
+        end
+      end
+      if id and id ~= "" and id ~= real then
+        system.getInfo = function(key, ...)
+          if key == "deviceID" then return id end
+          return orig_info(key, ...)
+        end
+      end
+      fclog("boot", "profile " .. profile .. " folder " .. folder .. ", device id from " .. origin)
+
+      local info_path = getenv("FRUITCRAFT_PROFILE_INFO")
+      if info_path and info_path ~= "" then
+        local f = io.open(info_path, "wb")
+        if f then
+          f:write("profile=", profile, "\n", "folder=", folder, "\n", "root=", root, "\n",
+            "device=", tostring(id), "\n")
+          f:close()
+        end
       end
     end)
     fclog("boot", "profile isolation " .. (ok and "on" or ("FAILED: " .. tostring(err))))
