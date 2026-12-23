@@ -1,11 +1,13 @@
--- ============================================================
---  Safe no-op stub for the native mobile plugin "plugin.appsflyer"
---  (desktop build: the native Android/iOS plugin is not present)
--- ============================================================
-local M = {{}}
-setmetatable(M, {{ __index = function(_, k)
-  if type(k) == "string" then
-    return function() end
-  end
-end }})
+-- Desktop stub for the mobile-only native plugin "plugin.appsflyer".
+-- Every function the game calls exists and does nothing, so
+-- require("plugin.appsflyer") never returns nil on the PC build.
+local M = {}
+setmetatable(M, {
+  __index = function(t, key)
+    if type(key) ~= "string" then return nil end
+    local fn = function() return nil end
+    rawset(t, key, fn)
+    return fn
+  end,
+})
 return M

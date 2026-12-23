@@ -1,15 +1,14 @@
--- Fruitcraft desktop window settings (Solar2D Win32 format)
+-- Fruitcraft PC: desktop window settings (Solar2D Win32 shell).
+-- Deliberately NO "orientation" block: with one, the desktop shell picks a
+-- portrait device profile and the window comes up square/rotated. Without it
+-- the window follows the 960x640 content size from config.lua.
 settings = {
-    orientation = {
-        default = "landscapeLeft",
-        supported = { "landscapeLeft", "landscapeRight" },
-    },
-    window = {
-        defaultMode = "maximized",
-        titleText = "Fruitcraft",
-        resizable = true,
-    },
-    win32 = {
-        singleInstance = false,
-    },
+  window = {
+    defaultMode = "maximized",
+    resizable = true,
+    titleText = "Fruitcraft",
+  },
+  win32 = {
+    singleInstance = false,
+  },
 }

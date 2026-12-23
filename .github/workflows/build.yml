@@ -1,0 +1,122 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build, test and package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchains
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 lua5.1 \
+            python3-tk python3-pil python3-pil.imagetk zip
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup target add x86_64-pc-windows-gnu
+          python3 -m pip install --user --quiet ruff
+
+      - name: Rust - format, lint, unit tests
+        working-directory: launcher/windows
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --release --target x86_64-pc-windows-gnu -- -D warnings
+          cargo test --locked
+
+      - name: Python - lint and unit tests
+        run: |
+          python3 -m ruff check --select E,F,W,B --line-length 120 launcher/linux
+          python3 -m unittest discover -s launcher/linux/tests -v
+
+      - name: Lua bootstrap tests
+        run: |
+          for f in game/data/main.lua game/data/config.lua game/data/build.settings $(find game/data/plugin -name '*.lua'); do luac5.1 -p "$f"; done
+          lua5.1 tests/lua/test_bootstrap.lua
+
+      - name: Package
+        run: scripts/package.sh --out dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fruitcraft-packages
+          path: dist/*
+          retention-days: 14
+
+  windows-smoke:
+    name: smoke test on Windows
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: fruitcraft-packages
+          path: dist
+
+      - name: Extract the Windows package
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist -Filter '*-windows.zip' | Select-Object -First 1
+          Expand-Archive $zip.FullName -DestinationPath smoke
+          Get-ChildItem smoke/Fruitcraft | Format-Table Name, Length
+
+      - name: Software OpenGL for the runner (test only, never shipped)
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R pal1000/mesa-dist-win --pattern '*release-msvc.7z' --dir mesa
+          $archive = Get-ChildItem mesa -Filter '*.7z' | Select-Object -First 1
+          7z x $archive.FullName -omesa/x -y | Out-Null
+          Copy-Item mesa/x/x64/*.dll smoke/Fruitcraft/engine/
+          Get-ChildItem mesa/x/x64 | Format-Table Name
+
+      - name: Run launcher, start the game, take screenshots
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("shots/$name.png")
+          }
+          New-Item -ItemType Directory shots | Out-Null
+          $dir = Resolve-Path smoke/Fruitcraft
+          $p = Start-Process -FilePath "$dir/Fruitcraft.exe" -WorkingDirectory $dir -PassThru
+          Start-Sleep 8
+          Shot "1-picker"
+          $ws = New-Object -ComObject WScript.Shell
+          [void]$ws.AppActivate($p.Id)
+          Start-Sleep 1
+          $ws.SendKeys("{ENTER}")
+          Start-Sleep 45
+          Shot "2-game"
+          Start-Sleep 20
+          Shot "3-game-later"
+          Get-Process Corona.Shell -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Responding
+          Get-Process Corona.Shell -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 5
+          Shot "4-back-to-picker"
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Write-Host "---- fruitcraft.log"; Get-Content "$dir/fruitcraft.log" -ErrorAction SilentlyContinue
+          Write-Host "---- fruitcraft-engine.log"; Get-Content "$dir/fruitcraft-engine.log" -ErrorAction SilentlyContinue
+          Copy-Item "$dir/*.log" shots/ -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-smoke
+          path: shots/*
+          retention-days: 14

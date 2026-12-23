@@ -1,0 +1,36 @@
+[package]
+name = "fruitcraft-launcher"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.74"
+description = "Fruitcraft PC launcher for Windows (profile picker, server switch, engine supervisor)"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "Fruitcraft"
+path = "src/main.rs"
+
+[dependencies]
+png = "0.17"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.59"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Networking_WinHttp",
+  "Win32_Security",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_System_Time",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
