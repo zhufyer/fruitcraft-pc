@@ -1,0 +1,52 @@
+name: game-run
+
+# Runs the real game (Solar2D engine + TOD Studio's original bytecode) and
+# records screenshots, dialogs and fruitcraft-engine.log:
+#   * windows: Windows Server runner without GPU, Mesa llvmpipe (game/softgl)
+#   * wine:    ubuntu runner, Wine + Xvfb
+on:
+  push:
+    branches: ["wip/**", "rewrite-v0.2.0"]
+    paths: ["game/**", "tests/game-run/**", "scripts/fetch-softgl.sh", ".github/workflows/game-run.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [repo, orig]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Software OpenGL (Mesa llvmpipe x86)
+        shell: bash
+        run: scripts/fetch-softgl.sh
+
+      - name: Apply test variant
+        shell: bash
+        run: |
+          if [ -d "tests/game-run/variants/${{ matrix.variant }}" ]; then
+            cp -v tests/game-run/variants/${{ matrix.variant }}/* game/data/
+          fi
+
+      - name: Run the game
+        shell: pwsh
+        env:
+          FRUITCRAFT_SERVER: global
+        run: |
+          tests/game-run/run-windows.ps1 -Engine game/engine -Data game/data -Out out `
+            -SoftGL game/softgl -Seconds 300 -Every 10 -Actions tests/game-run/actions.txt
+          Write-Host "---- fruitcraft-engine.log"
+          Get-Content out/fruitcraft-engine.log -ErrorAction SilentlyContinue | Select-Object -Last 400
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: game-run-windows-${{ matrix.variant }}
+          path: out/*
+          retention-days: 14

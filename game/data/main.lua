@@ -136,6 +136,7 @@ table.insert(package.loaders or package.searchers, 2, lu_searcher)
 
 pcall(native.setWindowTitle, "Fruitcraft")
 
+local DESKTOP_CONTENT = type(application) == "table" and application.content or nil
 -- ---------------------------------------------------------------------------
 -- Game settings: run the archive's config.lu, then the desktop overrides.
 -- ---------------------------------------------------------------------------
@@ -170,13 +171,10 @@ do
   fclog("boot", "server=" .. tostring(_G._serverType) .. " (FRUITCRAFT_SERVER=" .. tostring(wanted) .. ")")
 end
 
+-- config.lu replaced `application` with its phone settings; put back the
+-- desktop content block from our config.lua (what the engine really uses).
 application = application or {}
-application.content = {
-  width = 960, height = 640, scale = "letterbox", fps = 60,
-  xAlign = "center", yAlign = "center",
-  imageSuffix = { ["@2x"] = 1.5, ["@3x"] = 2.5 },
-  antialias = true,
-}
+application.content = DESKTOP_CONTENT or application.content
 
 -- ---------------------------------------------------------------------------
 -- Profile isolation (Windows launcher): profiles 2..4 get their own save
@@ -288,6 +286,111 @@ do
   end
   timer.performWithDelay(5000, watch)
 end
+
+-- ---------------------------------------------------------------------------
+-- Desktop stand-ins for what the phone builds provide natively.
+-- ---------------------------------------------------------------------------
+
+-- FRUITCRAFT_DEBUG=1: the game's own print()/log output goes to the log too.
+if getenv("FRUITCRAFT_DEBUG") == "1" then
+  local orig_print = print
+  local lines = 0
+  print = function(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+    lines = lines + 1
+    if lines <= 20000 then
+      local text = table.concat(parts, "\t")
+      if #text > 2000 then text = text:sub(1, 2000) .. " ...(" .. #text .. " bytes)" end
+      fclog("print", text)
+    end
+    return orig_print(...)
+  end
+end
+
+-- todNative: the bridge object TOD Studio's Android/iOS shells inject into
+-- Lua (Firebase, AppMetrica, Metrix, Tapsell, Myket, Crisp, ...). Without it
+-- main.lu stops with "Invalid Build". On the PC every SDK call is a no-op;
+-- "Get..." operations answer with a plain string, callback setters keep the
+-- callback (it is never called: there is no native side to answer).
+do
+  local function device_id()
+    local ok, id = pcall(system.getInfo, "deviceID")
+    return (ok and type(id) == "string") and id or ""
+  end
+  local answers = {
+    GetDeviceId = device_id,
+    GetAnalyticsInstallationId = device_id,
+    GetAppInstanceId = device_id,
+  }
+  local callbacks = {}
+  local logged = {}
+  local function call(name, params)
+    local op = type(params) == "table" and params.operation or nil
+    local key = name .. ":" .. tostring(op)
+    if not logged[key] then
+      logged[key] = true
+      fclog("todNative", key)
+    end
+    if type(params) == "function" then
+      callbacks[name] = params
+      return nil
+    end
+    if op and answers[op] then return answers[op]() end
+    if op and op:match("^Get") then return "" end
+    return nil
+  end
+  local bridge = setmetatable({ desktop = true, callbacks = callbacks }, {
+    __index = function(t, name)
+      if type(name) ~= "string" then return nil end
+      local fn = function(params, ...) return call(name, params, ...) end
+      rawset(t, name, fn)
+      return fn
+    end,
+  })
+  if _G.todNative == nil then _G.todNative = bridge end
+end
+
+-- "store" (in-app purchases) only exists on the phone runtimes. The game
+-- requires it at start-up; on the PC it reports "no store".
+do
+  local ok, mod = pcall(require, "store")
+  if not ok or type(mod) ~= "table" then
+    package.loaded.store = nil
+    package.preload.store = function()
+      local noop = function() end
+      return {
+        availableStores = {}, target = "none", isActive = false,
+        canMakePurchases = false, canLoadProducts = false,
+        init = noop, loadProducts = noop, purchase = noop, restore = noop,
+        finishTransaction = noop, consumePurchase = noop,
+      }
+    end
+    fclog("boot", "store library missing, desktop stand-in installed")
+  end
+end
+
+-- Back button: the game listens for the Android "back" key only on Android.
+-- On the PC the Escape key does the same thing (same rules as main.lu's
+-- handler; "exit" is ignored so Escape never closes the game).
+Runtime:addEventListener("key", function(event)
+  if event.keyName ~= "escape" or event.phase ~= "up" then return false end
+  local action = _G._backAction
+  fclog("key", "escape -> back (" .. tostring(action) .. ")")
+  if action == nil or action == "exit" then return true end
+  local ok, err = pcall(function()
+    local composer = require("composer")
+    if action == "hideOverlay" then
+      composer.hideOverlay()
+    elseif type(action) == "string" then
+      composer.gotoScene(action)
+    elseif type(action) == "function" then
+      action()
+    end
+  end)
+  if not ok then fclog("ERROR", "back action: " .. tostring(err)) end
+  return true
+end)
 
 -- ---------------------------------------------------------------------------
 -- Run the original game.
