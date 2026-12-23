@@ -8,10 +8,12 @@
 //! procedure is never re-entered while the state is borrowed.
 use super::alert;
 use super::engine::{self, LaunchSpec, Outcome};
+use super::glprobe;
 use super::probe;
 use super::sys;
 use super::wide::{utf16, wide, wide_os};
 use crate::art::{self, Image};
+use crate::graphics::{self, GraphicsChoice};
 use crate::layout::{self, Hit, Rect, HEIGHT, WIDTH};
 use crate::paths::Install;
 use crate::server::{self, Resolution, Server, ServerChoice};
@@ -70,6 +72,12 @@ enum Phase {
     Idle,
     Probing,
     Playing,
+}
+
+/// Result of the start-up checks (server probe + OpenGL check).
+struct Probed {
+    resolution: Resolution,
+    software_gl: bool,
 }
 
 /// Work done after the state borrow is released.
@@ -183,6 +191,10 @@ struct Ui {
     frame: Image,
     canvas: Option<Canvas>,
     fonts: Fonts,
+    /// Software OpenGL decided for the current start.
+    software_gl: bool,
+    /// Server of the running / last session (for the automatic restart).
+    last_server: Option<Server>,
 }
 
 thread_local! {
@@ -229,6 +241,8 @@ pub fn run(ctx: Context) -> i32 {
             background,
             canvas: None,
             fonts,
+            software_gl: false,
+            last_server: None,
         })
     });
     set_text(edit, &initial_name);
@@ -583,6 +597,27 @@ impl Ui {
         }
     }
 
+    fn compose_graphics(&mut self) {
+        let r = layout::GRAPHICS;
+        let busy = self.phase != Phase::Idle;
+        let on = self.ctx.settings.graphics == GraphicsChoice::Software;
+        let hovered = self.hover == Some(Hit::Graphics) && !busy;
+        let fill = if on {
+            0xD08A2F
+        } else if hovered {
+            0x3A4E62
+        } else {
+            0x26323E
+        };
+        art::fill_round_rect(
+            &mut self.frame,
+            Rect::new(r.x, r.y, r.w, r.h),
+            r.h / 2,
+            fill,
+            225,
+        );
+    }
+
     fn paint(&mut self) {
         // SAFETY: zeroed PAINTSTRUCT filled by BeginPaint; every GDI object
         // selected below is restored before EndPaint.
@@ -596,6 +631,7 @@ impl Ui {
                 self.canvas = Canvas::new(hdc);
             }
             self.compose();
+            self.compose_graphics();
             if let Some(canvas) = self.canvas.as_mut() {
                 canvas.put(&self.frame);
                 let dc = canvas.dc;
@@ -694,6 +730,18 @@ impl Ui {
                 DT_CENTER,
             );
         }
+        let graphics_label = match s.graphics {
+            GraphicsChoice::Auto => strings::GRAPHICS_AUTO,
+            GraphicsChoice::Software => strings::GRAPHICS_SOFTWARE,
+        };
+        text(
+            dc,
+            f.small,
+            graphics_label,
+            layout::GRAPHICS,
+            WHITE,
+            DT_CENTER,
+        );
         text(
             dc,
             f.small,
@@ -796,6 +844,14 @@ impl Ui {
                 }
                 self.invalidate();
             }
+            Hit::Graphics => {
+                let next = self.ctx.settings.graphics.toggled();
+                if let Err(e) = self.ctx.settings.save_graphics(next) {
+                    logf!("saving graphics choice: {e}");
+                }
+                logf!("graphics choice: {}", next.as_str());
+                self.invalidate();
+            }
             Hit::Create => {
                 let Some(n) = self.ctx.settings.first_free() else {
                     return vec![Deferred::Alert(
@@ -858,7 +914,32 @@ impl Ui {
         self.set_busy(Phase::Probing);
         self.set_status(strings::STATUS_PROBING);
         let hwnd = self.hwnd as isize;
+        let graphics_choice = self.ctx.settings.graphics;
+        let softgl_available = self.ctx.install.softgl_exe.is_some();
         std::thread::spawn(move || {
+            let gl = if graphics_choice == GraphicsChoice::Auto && softgl_available {
+                let gl = glprobe::probe();
+                match &gl {
+                    Some(i) => logf!(
+                        "system OpenGL: '{}' / '{}' / '{}' (adequate: {})",
+                        i.version,
+                        i.renderer,
+                        i.vendor,
+                        graphics::adequate(i)
+                    ),
+                    None => logf!("system OpenGL: no context could be created"),
+                }
+                gl
+            } else {
+                None
+            };
+            let software_gl =
+                graphics::use_software(graphics_choice, softgl_available, gl.as_ref());
+            logf!(
+                "graphics: choice {}, software OpenGL engine {}",
+                graphics_choice.as_str(),
+                software_gl
+            );
             let clock_in_iran = sys::clock_in_iran();
             let resolution = match choice {
                 ServerChoice::Auto => {
@@ -876,15 +957,24 @@ impl Ui {
                 }),
             };
             logf!("server: {:?} (clock in Iran: {clock_in_iran})", resolution);
-            post_box(hwnd as HWND, WM_PROBE_DONE, Box::new(resolution));
+            post_box(
+                hwnd as HWND,
+                WM_PROBE_DONE,
+                Box::new(Probed {
+                    resolution,
+                    software_gl,
+                }),
+            );
         });
         Vec::new()
     }
 
-    fn on_probe_done(&mut self, r: Resolution) -> Vec<Deferred> {
+    fn on_probe_done(&mut self, p: Probed) -> Vec<Deferred> {
         if self.phase != Phase::Probing {
             return Vec::new();
         }
+        self.software_gl = p.software_gl;
+        let r = p.resolution;
         if r.reachable {
             self.launch(r.server)
         } else {
@@ -898,7 +988,9 @@ impl Ui {
             profile: self.ctx.settings.selected,
             server,
             log_dir: &self.ctx.log_dir,
+            software_gl: self.software_gl,
         };
+        self.last_server = Some(server);
         let child = match engine::spawn(&spec) {
             Ok(c) => c,
             Err(e) => {
@@ -912,7 +1004,11 @@ impl Ui {
             }
         };
         self.set_busy(Phase::Playing);
-        self.set_status(strings::STATUS_STARTING);
+        self.set_status(if self.software_gl {
+            strings::STATUS_SOFTWARE_GL
+        } else {
+            strings::STATUS_STARTING
+        });
         // SAFETY: our window. Hidden while the game runs; shown again afterwards.
         unsafe { ShowWindow(self.hwnd, SW_HIDE) };
         let hwnd = self.hwnd as isize;
@@ -940,6 +1036,24 @@ impl Ui {
             o.ran_for.as_secs(),
             o.window_seen
         );
+        if o.gl_error {
+            if !self.software_gl && self.ctx.install.softgl_exe.is_some() {
+                // the driver claimed OpenGL 2.1 but the runtime refused it:
+                // remember "safe graphics" and start again right away
+                logf!("OpenGL refused by the runtime: switching to software OpenGL and restarting");
+                if let Err(e) = self.ctx.settings.save_graphics(GraphicsChoice::Software) {
+                    logf!("saving graphics choice: {e}");
+                }
+                self.software_gl = true;
+                if let Some(server) = self.last_server {
+                    return self.launch(server);
+                }
+            }
+            return vec![Deferred::Alert(
+                alert::Kind::Error,
+                strings::graphics_unsupported(&self.ctx.log_dir.display().to_string()),
+            )];
+        }
         let failed = o.exit_code != Some(0);
         if failed && o.ran_for.as_secs() < EARLY_EXIT_SECS {
             let code = o.exit_code.unwrap_or(-1);
@@ -1089,8 +1203,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }),
         WM_PROBE_DONE => {
-            // SAFETY: posted by post_box with a Box<Resolution>.
-            let r = unsafe { Box::from_raw(lparam as *mut Resolution) };
+            // SAFETY: posted by post_box with a Box<Probed>.
+            let r = unsafe { Box::from_raw(lparam as *mut Probed) };
             with_ui(|ui| {
                 deferred = ui.on_probe_done(*r);
                 0

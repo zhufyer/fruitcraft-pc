@@ -1,6 +1,7 @@
 //! Win32 front end: entry point, panic reporting, single instance.
 mod alert;
 mod engine;
+mod glprobe;
 mod probe;
 mod sys;
 mod ui;
@@ -57,9 +58,15 @@ pub fn run() -> i32 {
 
     let settings = Settings::load(&settings_dir);
     logf!(
-        "settings: profile {}, server {}",
+        "settings: profile {}, server {}, graphics {} (software OpenGL engine {})",
         settings.selected,
-        settings.server.as_str()
+        settings.server.as_str(),
+        settings.graphics.as_str(),
+        if install.softgl_exe.is_some() {
+            "present"
+        } else {
+            "missing"
+        }
     );
     let code = ui::run(ui::Context {
         install,

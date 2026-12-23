@@ -13,6 +13,10 @@ pub const SERVER_LABEL: &str = "سرور:";
 pub const SERVER_IRAN: &str = "ایران";
 pub const SERVER_AUTO: &str = "خودکار";
 pub const SERVER_GLOBAL: &str = "جهانی";
+pub const GRAPHICS_AUTO: &str = "گرافیک: خودکار";
+pub const GRAPHICS_SOFTWARE: &str = "گرافیک: ایمن";
+pub const STATUS_SOFTWARE_GL: &str =
+    "کارت گرافیک این کامپیوتر OpenGL 2.1 ندارد؛ بازی با گرافیک ایمن (نرم‌افزاری) اجرا می‌شود…";
 pub const HINT: &str = "Enter: شروع    Esc: خروج    چپ و راست: انتخاب پروفایل";
 
 pub const STATUS_PROBING: &str = "در حال بررسی اتصال به سرور…";
@@ -75,6 +79,14 @@ pub fn install_broken(detail: &str) -> String {
     format!(
         "فایل‌های بازی کامل نیستند:\n{detail}\n\n\
          فایل zip را در یک پوشهٔ خالی استخراج کن و Fruitcraft.exe را از همان‌جا اجرا کن."
+    )
+}
+
+pub fn graphics_unsupported(log_dir: &str) -> String {
+    format!(
+        "بازی به OpenGL 2.1 نیاز دارد و نه درایور کارت گرافیک و نه گرافیک ایمن (نرم‌افزاری) آن را راه نینداخت.\n\n\
+         درایور کارت گرافیک را از سایت سازنده‌اش (Intel / AMD / NVIDIA) نصب کن.\n\n\
+         فایل‌های fruitcraft.log و fruitcraft-engine.log در این پوشه‌اند:\n{log_dir}"
     )
 }
 

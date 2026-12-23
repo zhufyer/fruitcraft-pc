@@ -39,6 +39,8 @@ pub enum Hit {
     Create,
     Quit,
     Server(ServerChoice),
+    /// Graphics toggle: automatic / software OpenGL ("safe graphics").
+    Graphics,
 }
 
 pub const LOGO: Rect = Rect::new(0, 10, WIDTH, 92);
@@ -115,6 +117,9 @@ pub fn server_pill(choice: ServerChoice) -> Rect {
     )
 }
 
+/// Graphics toggle, bottom-left corner of the server row.
+pub const GRAPHICS: Rect = Rect::new(14, SERVER_Y, ROW_X - 28, SERVER_H);
+
 pub const STATUS: Rect = Rect::new(0, 458, WIDTH, 28);
 
 pub fn hit_test(x: i32, y: i32) -> Option<Hit> {
@@ -127,6 +132,9 @@ pub fn hit_test(x: i32, y: i32) -> Option<Hit> {
         if button(b).contains(x, y) {
             return Some(b);
         }
+    }
+    if GRAPHICS.contains(x, y) {
+        return Some(Hit::Graphics);
     }
     ServerChoice::ALL
         .into_iter()
@@ -161,7 +169,7 @@ mod tests {
         let mut rects: Vec<Rect> = (1..=4).map(card).collect();
         rects.extend([Hit::Start, Hit::Create, Hit::Quit].map(button));
         rects.extend(ServerChoice::ALL.map(server_pill));
-        rects.extend([NAME_LABEL, NAME_EDIT, SERVER_LABEL, STATUS]);
+        rects.extend([NAME_LABEL, NAME_EDIT, SERVER_LABEL, GRAPHICS, STATUS]);
         for (i, a) in rects.iter().enumerate() {
             assert!(inside(*a), "{a:?} outside the window");
             for b in rects.iter().skip(i + 1) {
@@ -190,6 +198,10 @@ mod tests {
         assert_eq!(
             hit_test(p.x + 1, p.y + 1),
             Some(Hit::Server(ServerChoice::Auto))
+        );
+        assert_eq!(
+            hit_test(GRAPHICS.x + 2, GRAPHICS.y + 2),
+            Some(Hit::Graphics)
         );
         assert_eq!(hit_test(1, 1), None);
     }

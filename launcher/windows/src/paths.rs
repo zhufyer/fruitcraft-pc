@@ -4,6 +4,7 @@
 //! ```text
 //! Fruitcraft.exe
 //! engine\Corona.Shell.exe (+ Solar2D runtime DLLs, Resources\)
+//! engine-softgl\           same engine + Mesa llvmpipe opengl32.dll (0.2.1+)
 //! data\main.lua            desktop bootstrap
 //! data\main.lu, *.lu, ...  original game bytecode and assets
 //! ```
@@ -17,11 +18,14 @@ pub const MIN_BYTECODE_MODULES: usize = 300;
 #[derive(Clone, Debug)]
 pub struct Install {
     /// Folder of Fruitcraft.exe.
+    #[allow(dead_code)] // diagnostics and tests
     pub exe_dir: PathBuf,
     /// Game data folder (contains main.lua + main.lu).
     pub data_dir: PathBuf,
     /// `Corona.Shell.exe`.
     pub engine_exe: PathBuf,
+    /// `engine-softgl\Corona.Shell.exe`, when the software-OpenGL twin is complete.
+    pub softgl_exe: Option<PathBuf>,
 }
 
 impl Install {
@@ -29,11 +33,12 @@ impl Install {
         self.data_dir.join("main.lua")
     }
 
-    pub fn engine_dir(&self) -> PathBuf {
-        self.engine_exe
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.exe_dir.clone())
+    /// The engine to start: the software-OpenGL twin or the normal one.
+    pub fn engine_for(&self, software_gl: bool) -> &Path {
+        match (&self.softgl_exe, software_gl) {
+            (Some(p), true) => p,
+            _ => &self.engine_exe,
+        }
     }
 }
 
@@ -73,11 +78,22 @@ pub fn locate(exe_dir: &Path) -> Result<Install, String> {
             missing.push(format!("{}", p.display()));
         }
     }
+    let softgl = root.join("engine-softgl");
+    let softgl_exe = [
+        "Corona.Shell.exe",
+        "CoronaLabs.Corona.Native.dll",
+        "opengl32.dll",
+        "libgallium_wgl.dll",
+    ]
+    .iter()
+    .all(|f| softgl.join(f).is_file())
+    .then(|| softgl.join("Corona.Shell.exe"));
     if missing.is_empty() {
         Ok(Install {
             exe_dir: exe_dir.to_path_buf(),
             data_dir,
             engine_exe,
+            softgl_exe,
         })
     } else {
         Err(missing.join("\n"))
@@ -164,7 +180,28 @@ mod tests {
         fake_install(&flat, 310);
         let i = locate(&flat).unwrap();
         assert_eq!(i.data_dir, flat.join("data"));
-        assert_eq!(i.engine_dir(), flat.join("engine"));
+        assert_eq!(i.engine_exe, flat.join("engine").join("Corona.Shell.exe"));
+        assert!(i.softgl_exe.is_none());
+        assert_eq!(
+            i.engine_for(true),
+            flat.join("engine").join("Corona.Shell.exe")
+        );
+        let soft = flat.join("engine-softgl");
+        fs::create_dir_all(&soft).unwrap();
+        for f in [
+            "Corona.Shell.exe",
+            "CoronaLabs.Corona.Native.dll",
+            "opengl32.dll",
+            "libgallium_wgl.dll",
+        ] {
+            fs::write(soft.join(f), "").unwrap();
+        }
+        let i = locate(&flat).unwrap();
+        assert_eq!(i.engine_for(true), soft.join("Corona.Shell.exe"));
+        assert_eq!(
+            i.engine_for(false),
+            flat.join("engine").join("Corona.Shell.exe")
+        );
 
         let nested = base.join("nested");
         fake_install(&nested.join("game"), 310);

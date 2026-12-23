@@ -3,8 +3,10 @@
 //! ```text
 //! %APPDATA%\Fruitcraft\lastprofile.txt        "1".."4"
 //! %APPDATA%\Fruitcraft\server.txt             "mycountry" | "auto" | "global"
+//! %APPDATA%\Fruitcraft\graphics.txt           "auto" | "software"   (0.2.1+)
 //! %APPDATA%\Fruitcraft\profiles\pN\profile.txt  profile name (file = created)
 //! ```
+use crate::graphics::GraphicsChoice;
 use crate::server::ServerChoice;
 use std::fs;
 use std::io;
@@ -26,6 +28,7 @@ pub struct Settings {
     /// Selected profile, 1..=4.
     pub selected: usize,
     pub server: ServerChoice,
+    pub graphics: GraphicsChoice,
     pub profiles: [Profile; PROFILE_COUNT],
 }
 
@@ -40,6 +43,9 @@ impl Settings {
         let server = read_trimmed(&dir.join("server.txt"))
             .and_then(|s| ServerChoice::parse(&s))
             .unwrap_or(ServerChoice::Auto);
+        let graphics = read_trimmed(&dir.join("graphics.txt"))
+            .and_then(|s| GraphicsChoice::parse(&s))
+            .unwrap_or(GraphicsChoice::Auto);
         let mut profiles: [Profile; PROFILE_COUNT] = Default::default();
         for (i, p) in profiles.iter_mut().enumerate() {
             let file = profile_file(dir, i + 1);
@@ -54,6 +60,7 @@ impl Settings {
             dir: dir.to_path_buf(),
             selected,
             server,
+            graphics,
             profiles,
         }
     }
@@ -97,6 +104,12 @@ impl Settings {
         self.selected = n;
         fs::create_dir_all(&self.dir)?;
         fs::write(self.dir.join("lastprofile.txt"), n.to_string())
+    }
+
+    pub fn save_graphics(&mut self, choice: GraphicsChoice) -> io::Result<()> {
+        self.graphics = choice;
+        fs::create_dir_all(&self.dir)?;
+        fs::write(self.dir.join("graphics.txt"), choice.as_str())
     }
 
     pub fn save_server(&mut self, choice: ServerChoice) -> io::Result<()> {

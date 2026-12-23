@@ -7,7 +7,10 @@
     run-windows.ps1 -Engine <engine dir> -Data <data dir> -Out <folder>
                     [-Seconds 240] [-Actions actions.txt] [-SoftGL <dir with opengl32.dll>]
 
-  actions.txt: one action per line, "<second> <verb> <args>":
+  actions.txt: one action per line, "<when> <verb> <args>"; <when> is seconds
+  since the engine started, or "@<scene>+<seconds>" = seconds after the
+  bootstrap's scene tracer first logged that scene/overlay name; a suffix
+  "!<scene>" drops the action once that scene was seen:
     30 click 0.5 0.8        left click at 50 % / 80 % of the game's client area
     35 tap 256 160          left click at game content coordinates (letterboxed
                             -ContentW x -ContentH points, default 512 x 320)
@@ -131,7 +134,15 @@ if ($Actions -and (Test-Path $Actions)) {
     $l = $l.Trim()
     if (-not $l -or $l.StartsWith("#")) { continue }
     $parts = $l -split "\s+", 3
-    $plan += [pscustomobject]@{ At = [double]$parts[0]; Verb = $parts[1]; Arg = $(if ($parts.Count -gt 2) { $parts[2] } else { "" }); Done = $false }
+    $at = 0.0; $scene = ""; $unless = ""
+    $when = $parts[0]
+    if ($when.Contains("!")) { $unless = $when.Split("!")[1]; $when = $when.Split("!")[0] }
+    if ($when.StartsWith("@")) {
+      $m = [regex]::Match($when, '^@([^+]+)\+?([0-9.]*)$')
+      $scene = $m.Groups[1].Value
+      $at = $(if ($m.Groups[2].Value) { [double]$m.Groups[2].Value } else { 0.0 })
+    } else { $at = [double]$when }
+    $plan += [pscustomobject]@{ At = $at; Scene = $scene; Unless = $unless; Verb = $parts[1]; Arg = $(if ($parts.Count -gt 2) { $parts[2] } else { "" }); Done = $false }
   }
 }
 
@@ -141,14 +152,28 @@ Note "engine pid $($p.Id) (server $env:FRUITCRAFT_SERVER, softgl '$SoftGL')"
 $ws = New-Object -ComObject WScript.Shell
 $lastDesc = ""
 $nextShot = 2
+$sceneSeen = @{}
+$logPath = Join-Path $Out "fruitcraft-engine.log"
 while ($script:clock.Elapsed.TotalSeconds -lt $Seconds) {
   Start-Sleep -Milliseconds 500
   $t = $script:clock.Elapsed.TotalSeconds
   if ($p.HasExited) { Note "engine exited with code $($p.ExitCode)"; Shot ("t{0:000}-exit" -f [int]$t); break }
   $desc = (Describe-Windows $p.Id) -join "`n"
   if ($desc -ne $lastDesc) { Note "windows:`n$desc"; $lastDesc = $desc }
+  if (Test-Path $logPath) {
+    foreach ($l in (Get-Content $logPath -Encoding utf8 | Select-String -SimpleMatch "[scene] ")) {
+      foreach ($m in [regex]::Matches($l.Line, '(scene|overlay)=(\S+)')) {
+        $n = $m.Groups[2].Value
+        if (-not $sceneSeen.ContainsKey($n)) { $sceneSeen[$n] = $t; Note "scene seen: $n" }
+      }
+    }
+  }
   foreach ($a in $plan) {
-    if ($a.Done -or $t -lt $a.At) { continue }
+    if ($a.Done) { continue }
+    if ($a.Unless -and $sceneSeen.ContainsKey($a.Unless)) { $a.Done = $true; continue }
+    if ($a.Scene) {
+      if (-not $sceneSeen.ContainsKey($a.Scene) -or $t -lt $sceneSeen[$a.Scene] + $a.At) { continue }
+    } elseif ($t -lt $a.At) { continue }
     $a.Done = $true
     $h = Main-Window $p.Id
     switch ($a.Verb) {

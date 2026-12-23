@@ -60,9 +60,11 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends wine wine32:i386 wine64 xvfb xdotool \
+          sudo apt-get install -y -qq --no-install-recommends wine wine32:i386 wine64 xvfb xdotool mesa-utils \
+            libgl1:i386 libglx-mesa0:i386 libgl1-mesa-dri:i386 libgl1-mesa-dri \
             imagemagick openbox python3-tk python3-pil python3-pil.imagetk zip fonts-dejavu-core > /dev/null
           wine --version
+          xvfb-run -a glxinfo -B | head -20 || true
 
       - name: Build the Linux package
         run: |

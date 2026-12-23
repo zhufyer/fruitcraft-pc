@@ -5,6 +5,8 @@
 //! * server switch: Iran / Auto / Global (`FRUITCRAFT_SERVER` for the game)
 //! * starts the Solar2D runtime (`engine\Corona.Shell.exe data\main.lua`),
 //!   keeps an eye on its window, and returns to the picker when it exits
+//! * software OpenGL fallback (`engine-softgl\`, Mesa llvmpipe) when the PC has
+//!   no OpenGL 2.1 driver, chosen automatically or by the player
 //! * logs to `fruitcraft.log`
 //!
 //! The platform-independent parts (settings, layout, server choice, image
@@ -15,6 +17,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod art;
+mod graphics;
 mod layout;
 mod log;
 mod paths;

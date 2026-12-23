@@ -44,7 +44,9 @@ jobs:
           lua5.1 tests/lua/test_bootstrap.lua
 
       - name: Package
-        run: scripts/package.sh --out dist
+        run: |
+          command -v 7z || sudo apt-get install -y -qq p7zip-full
+          scripts/package.sh --out dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -69,23 +71,10 @@ jobs:
           Expand-Archive $zip.FullName -DestinationPath smoke
           Get-ChildItem smoke/Fruitcraft | Format-Table Name, Length
 
-      - name: Software OpenGL for the runner (test only, never shipped)
-        continue-on-error: true
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download -R pal1000/mesa-dist-win --pattern '*release-msvc.7z' --dir mesa
-          $archive = Get-ChildItem mesa -Filter '*.7z' | Select-Object -First 1
-          7z x $archive.FullName -omesa/x -y | Out-Null
-          Copy-Item mesa/x/x64/*.dll smoke/Fruitcraft/engine/
-          Get-ChildItem mesa/x/x64 | Format-Table Name
-
       - name: Run launcher, start the game, take screenshots
         shell: pwsh
-        env:
-          # Mesa: CPU rendering (llvmpipe), the runner has no GPU
-          GALLIUM_DRIVER: llvmpipe
+        # The runner has no GPU (Windows' GDI OpenGL 1.1 only): the launcher must
+        # notice that by itself and start engine-softgl (Mesa llvmpipe).
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Shot($name) {
@@ -104,9 +93,9 @@ jobs:
           [void]$ws.AppActivate($p.Id)
           Start-Sleep 1
           $ws.SendKeys("{ENTER}")
-          Start-Sleep 45
+          Start-Sleep 40
           Shot "2-game"
-          Start-Sleep 20
+          Start-Sleep 40
           Shot "3-game-later"
           Get-Process Corona.Shell -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, Responding
           Get-Process Corona.Shell -ErrorAction SilentlyContinue | Stop-Process -Force

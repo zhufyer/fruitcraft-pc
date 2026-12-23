@@ -1,6 +1,6 @@
 [package]
 name = "fruitcraft-launcher"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.74"
 description = "Fruitcraft PC launcher for Windows (profile picker, server switch, engine supervisor)"
@@ -20,6 +20,7 @@ version = "0.59"
 features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_OpenGL",
   "Win32_Networking_WinHttp",
   "Win32_Security",
   "Win32_System_LibraryLoader",
