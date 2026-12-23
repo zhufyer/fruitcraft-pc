@@ -31,12 +31,22 @@
 @Scenes.ChooseDeck+30 tap 62 111
 @Scenes.ChooseDeck+34 tap 62 244
 @Scenes.ChooseDeck+38 shot choosedeck-selected
-@Scenes.ChooseDeck+42!Scenes.BattleAnimationScene tap 430 300
-@Scenes.ChooseDeck+46!Scenes.BattleAnimationScene tap 256 300
-@Scenes.ChooseDeck+50!Scenes.BattleAnimationScene tap 430 40
-@Scenes.ChooseDeck+54!Scenes.BattleAnimationScene tap 256 160
-@Scenes.ChooseDeck+58!Scenes.BattleAnimationScene tap 470 160
-@Scenes.ChooseDeck+62!Scenes.BattleAnimationScene tap 380 160
+# dismiss the sergeant dialog, then press the red attack button (content 434,292; appears after the dialog)
+@Scenes.ChooseDeck+42!Scenes.BattleAnimationScene tap 256 300
+@Scenes.ChooseDeck+48!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+50 shot attack-button
+@Scenes.ChooseDeck+52!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+56!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+60!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+64!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+68!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+72!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+76!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+80!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+84!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+88!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+92!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+96!Scenes.BattleAnimationScene tap 434 292
 @Scenes.BattleAnimationScene+5 tap 256 200
 @Scenes.BattleAnimationScene+10 tap 256 200
 @Scenes.BattleAnimationScene+15 tap 256 200
