@@ -21,15 +21,22 @@
 109!Scenes.ChooseDeck tap 256 200
 114!Scenes.ChooseDeck tap 256 200
 119!Scenes.ChooseDeck tap 256 200
-@Scenes.ChooseDeck+6 shot choosedeck
-@Scenes.ChooseDeck+8 tap 57 118
-@Scenes.ChooseDeck+11 tap 57 250
-@Scenes.ChooseDeck+14 shot choosedeck-selected
-@Scenes.ChooseDeck+18!Scenes.BattleAnimationScene tap 256 200
-@Scenes.ChooseDeck+22!Scenes.BattleAnimationScene tap 400 290
-@Scenes.ChooseDeck+26!Scenes.BattleAnimationScene tap 256 290
-@Scenes.ChooseDeck+30!Scenes.BattleAnimationScene tap 440 300
-@Scenes.ChooseDeck+34!Scenes.BattleAnimationScene tap 256 200
+@Scenes.ChooseDeck+4 tap 256 160
+@Scenes.ChooseDeck+8 tap 256 160
+@Scenes.ChooseDeck+12 tap 256 160
+@Scenes.ChooseDeck+16 tap 256 160
+@Scenes.ChooseDeck+20 tap 256 160
+@Scenes.ChooseDeck+24 tap 256 160
+@Scenes.ChooseDeck+28 shot choosedeck
+@Scenes.ChooseDeck+30 tap 62 111
+@Scenes.ChooseDeck+34 tap 62 244
+@Scenes.ChooseDeck+38 shot choosedeck-selected
+@Scenes.ChooseDeck+42!Scenes.BattleAnimationScene tap 430 300
+@Scenes.ChooseDeck+46!Scenes.BattleAnimationScene tap 256 300
+@Scenes.ChooseDeck+50!Scenes.BattleAnimationScene tap 430 40
+@Scenes.ChooseDeck+54!Scenes.BattleAnimationScene tap 256 160
+@Scenes.ChooseDeck+58!Scenes.BattleAnimationScene tap 470 160
+@Scenes.ChooseDeck+62!Scenes.BattleAnimationScene tap 380 160
 @Scenes.BattleAnimationScene+5 tap 256 200
 @Scenes.BattleAnimationScene+10 tap 256 200
 @Scenes.BattleAnimationScene+15 tap 256 200

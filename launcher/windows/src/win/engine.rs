@@ -154,7 +154,7 @@ pub fn supervise(mut child: Child, on_hung: impl Fn()) -> Outcome {
             }
         }
         let Some(w) = window else {
-            if !missing_logged && started.elapsed() > Duration::from_secs(45) {
+            if !missing_logged && !window_seen && started.elapsed() > Duration::from_secs(45) {
                 missing_logged = true;
                 logf!("no engine window after 45 s (engine still running)");
             }
