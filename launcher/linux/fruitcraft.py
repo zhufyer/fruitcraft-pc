@@ -715,6 +715,7 @@ class Launcher(tk.Tk):
             s.save_selected(n)
         except OSError as exc:
             log("ERROR saving profile: %s" % exc)
+        self.name_var.set(name)
         problems = install_problems()
         if problems:
             log("installation incomplete: %s" % "; ".join(problems))

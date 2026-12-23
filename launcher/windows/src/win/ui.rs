@@ -851,6 +851,7 @@ impl Ui {
             }
         }
         let _ = self.ctx.settings.save_selected(n);
+        set_text(self.edit, &name);
 
         let choice = self.ctx.settings.server;
         logf!("start: profile {n}, server choice {}", choice.as_str());

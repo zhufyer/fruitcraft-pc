@@ -83,6 +83,9 @@ jobs:
 
       - name: Run launcher, start the game, take screenshots
         shell: pwsh
+        env:
+          # Mesa: CPU rendering (llvmpipe), the runner has no GPU
+          GALLIUM_DRIVER: llvmpipe
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Shot($name) {
