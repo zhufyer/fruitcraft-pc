@@ -38,6 +38,11 @@ cd Fruitcraft && ./Fruitcraft
     و اگر آن سرور جواب ندهد، سرور دیگر
   * **جهانی** — `global.fruitcraft.co` (خارج از ایران یا با فیلترشکن)
 * اگر سرور انتخاب‌شده جواب ندهد، لانچر قبل از اجرا می‌پرسد («اجرا» / «بازگشت»).
+* ردیف گرافیک (ویندوز): **«گرافیک: خودکار»** کارت گرافیک را بررسی می‌کند و اگر
+  OpenGL 2.1 نداشت (درایور نصب‌نشده، ماشین مجازی، ریموت دسکتاپ) خودش با گرافیک
+  نرم‌افزاری اجرا می‌کند؛ **«گرافیک: ایمن»** همیشه گرافیک نرم‌افزاری (Mesa llvmpipe،
+  کندتر) است. اگر بازی پنجرهٔ خطای OpenGL داد، لانچر خودش با گرافیک ایمن دوباره اجرا می‌کند.
+* بازی مثل گوشی افقی است و در پنجره با حفظ نسبت (letterbox) جا می‌شود.
 * در ویندوز هر پروفایل ذخیره و شناسهٔ دستگاه جدا دارد (پروفایل ۱ همان داده‌های
   نسخه‌های قبل است). در لینوکس هر پروفایل محیط Wine جدا دارد.
 
@@ -81,6 +86,11 @@ game window under Wine).
 * Starts the runtime, watches it (by process, never blocking on a hung window),
   maximises a small/portrait window once, reports a crash or a window that stops
   responding for 30 s, and returns to the picker when the game exits.
+* Graphics toggle (Windows): **«گرافیک: خودکار»** (Auto) probes the OpenGL
+  driver and uses the software-OpenGL engine copy (`engine-softgl\`, Mesa
+  llvmpipe) when the driver lacks OpenGL 2.1; **«گرافیک: ایمن»** (Safe) always
+  uses it. When the engine still shows its OpenGL error, the launcher restarts
+  it once with software OpenGL. Choice stored in `%APPDATA%\Fruitcraft\graphics.txt`.
 * Windows: profiles 2–4 get their own save folder and device id inside the
   engine sandbox (`FRUITCRAFT_PROFILE_ISOLATION`); profile 1 keeps the 0.1.x
   data. Linux: one Wine prefix per profile.
@@ -101,9 +111,10 @@ Fruitcraft/                       (Windows zip)
 ├── engine/                       Solar2D 2026.3738 runtime
 │   ├── Corona.Shell.exe, CoronaLabs.Corona.Native.dll, lua.dll, …
 │   └── Resources/
+├── engine-softgl/                same runtime + Mesa llvmpipe opengl32.dll ("safe" graphics)
 └── data/                         the game
     ├── main.lua                  desktop bootstrap (ours)
-    ├── config.lua, build.settings  landscape 960×640 window (ours)
+    ├── config.lua, build.settings  landscape, 320×480..568 content, letterBox (ours)
     ├── plugin/                   no-op stubs for the mobile plugins (ours)
     └── main.lu, *.lu, Assets-SD/, fonts/, …   original game files, unmodified
 
@@ -157,7 +168,9 @@ After changing a Persian text of the Linux launcher, run
 * `config.lu` runs (it defines `_serverType`, `_profanityList`, metadata), then the
   landscape content block is re-applied.
 * `_mainLang = "fa"`: the game's Persian data set, not the OS timezone.
-* No `orientation` in `build.settings` (with one, the shell picks a portrait device).
+* Landscape like the phone: `build.settings` sets `landscapeRight/Left` and a
+  maximized 1280×720 window; `config.lua` uses the game's own 320×480..568
+  content area with `letterBox`.
 
 ## Notes
 

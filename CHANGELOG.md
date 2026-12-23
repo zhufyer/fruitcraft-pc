@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.2.1 - the game runs on PCs without a graphics driver
+
+**Graphics**
+* The Solar2D runtime needs OpenGL 2.1; Windows without a real driver (basic
+  display adapter, VM, remote desktop) only has OpenGL 1.1 and the engine
+  stopped with "OpenGL 2.1 required". The Windows zip now also ships
+  `engine-softgl\` = the same runtime + Mesa llvmpipe `opengl32.dll`
+  (software rendering, licence in `MESA-LICENSE.txt`).
+* New launcher toggle **«گرافیک: خودکار / ایمن»**: *Auto* probes the driver
+  and uses software OpenGL only when needed; *Safe* always uses it. If the
+  engine still shows its OpenGL error window, the launcher restarts it once
+  with software OpenGL. Stored in `%APPDATA%\Fruitcraft\graphics.txt`.
+
+**Game window**
+* Landscape like the phone game: the original 320 x 480..568 content area with
+  `letterBox` (0.2.0 used a 960x640 content area), maximized
+  1280x720 landscape window.
+* Bootstrap shims for the mobile-only `todNative` bridge, the store and the
+  Android back key (the desktop runtime has none of them).
+
+**Launcher**
+* Shows the profile name used at start; no false "no window" log line after
+  the game window was seen.
+
+**Testing**
+* New CI workflow `game-run`: starts the real game from the packaged zip on a
+  Windows runner (llvmpipe) and under Wine, traces scenes, plays scripted taps
+  (`tests/game-run/actions.txt`) and uploads screenshots. Verified: global
+  server `player/load` 200, Loading -> TutorialStartScene -> ChooseDeck
+  (card selection and the attack button of the first tutorial battle).
+
 ## v0.2.0 - full rewrite
 
 Everything that ships is now built from this repository by a script and CI.

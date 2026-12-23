@@ -1,5 +1,5 @@
 ================================================================
-  Fruitcraft PC  -  Windows  -  v0.2.0
+  Fruitcraft PC  -  Windows  -  v0.2.1
 ================================================================
 
 اجرا
@@ -17,14 +17,20 @@
   fruitcraft.log          لانچر
   fruitcraft-engine.log   خود بازی
 
-پوشه‌های engine و data را جابه‌جا یا حذف نکن.
+گرافیک (دکمهٔ زیر سرور)
+  گرافیک: خودکار  کارت گرافیک بررسی می‌شود؛ اگر OpenGL 2.1 نداشت، خودش ایمن را می‌زند
+  گرافیک: ایمن    همیشه با گرافیک نرم‌افزاری (Mesa llvmpipe، کندتر ولی بدون درایور)
+
+پوشه‌های engine، engine-softgl و data را جابه‌جا یا حذف نکن.
 
 ----------------------------------------------------------------
 Run: extract everything into an empty folder and start Fruitcraft.exe.
 Pick a profile and a server (Iran / Auto / Global), press Start or Enter.
 Logs: fruitcraft.log and fruitcraft-engine.log next to Fruitcraft.exe
 (or %LOCALAPPDATA%\Fruitcraft\logs when that folder is read-only).
-Requires Windows 10/11 64-bit and a graphics driver with OpenGL 2.1.
+Graphics: "Auto" checks the driver and falls back to software OpenGL
+(Mesa llvmpipe in engine-softgl) when it lacks OpenGL 2.1; "Safe" always
+uses software OpenGL. Requires Windows 10/11 64-bit.
 
 Game (c) TOD Studio - personal, non-commercial port. Runtime: Solar2D
 (see LICENSE-Solar2D.txt). Source: https://github.com/zhufyer/fruitcraft-pc
