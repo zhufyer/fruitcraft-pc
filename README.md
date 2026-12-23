@@ -1,148 +1,180 @@
 # Fruitcraft PC
 
-Portable **Windows** and **Linux** builds of **Fruitcraft** v1.10.10760, rebuilt
-from the official APK (MD5 `37780547e4172a1905a5abbfcdea0f04`) on the official
-open-source **Solar2D / Corona SDK** runtime (2026.3738) — the engine the
-developers themselves ship on Windows.
+Portable **Windows** and **Linux** builds of the mobile game **Fruitcraft**
+(v1.10.10760, from the official APK, MD5 `37780547e4172a1905a5abbfcdea0f04`),
+running the game's original Lua bytecode on the official open-source
+**Solar2D** (Corona) 2026.3738 Windows runtime.
 
 > Personal, non-commercial port for testing. The game and all its content are
-> © TOD Studio — see [NOTICE.md](NOTICE.md).
-> Runtime licence: [LICENSE-Solar2D.txt](LICENSE-Solar2D.txt).
+> © TOD Studio — see [NOTICE.md](NOTICE.md). Runtime licence:
+> [LICENSE-Solar2D.txt](LICENSE-Solar2D.txt).
 
-## ⬇ Download (latest: v0.1.13)
+---
 
-| Platform | File | What it is |
-|---|---|---|
-| **Windows 10/11 (64-bit)** | [fruitcraft-v0.1.13-windows.zip](https://github.com/zhufyer/fruitcraft-pc/releases/download/v0.1.13/fruitcraft-v0.1.13-windows.zip) | `Fruitcraft.exe` launcher + Solar2D 2026 runtime. Extract, double-click, play. |
-| **Linux** | [fruitcraft-v0.1.13-linux.zip](https://github.com/zhufyer/fruitcraft-pc/releases/download/v0.1.13/fruitcraft-v0.1.13-linux.zip) | Native launcher (Python + Tk), game runs through your system **Wine**. |
+## فارسی
 
-All releases: [Releases page](https://github.com/zhufyer/fruitcraft-pc/releases).
+### دانلود و اجرا
 
-## 🌍 Which server? — choose it in the launcher
+فایل‌ها در [صفحهٔ Releases](https://github.com/zhufyer/fruitcraft-pc/releases) هستند.
 
-The game has two hosts: **`iran.fruitcraft.ir`** and **`global.fruitcraft.co`**.
-Older builds guessed which one to use from the computer's **timezone**, which is
-why a laptop abroad (or behind a VPN) asked the Iranian host and then sat in the
-loading scene forever — the black, *Not Responding* window.
+**ویندوز ۱۰/۱۱ (۶۴ بیتی):** فایل `fruitcraft-v…-windows.zip` را در یک پوشهٔ خالی
+استخراج کن و `Fruitcraft\Fruitcraft.exe` را اجرا کن.
 
-Since **v0.1.13** you pick the server in the launcher itself, on the **سرور:**
-row at the bottom of the window:
-
-| Button | Sends | Use it when |
-|---|---|---|
-| **ایران** | `FRUITCRAFT_SERVER=mycountry` | you are in Iran, no VPN |
-| **خودکار** (default) | probes both hosts, prefers the global one | you do not want to think about it |
-| **جهانی** | `FRUITCRAFT_SERVER=global` | you are outside Iran or using a VPN |
-
-The choice is remembered (`%APPDATA%\Fruitcraft\server.txt`, Linux:
-`~/.config/fruitcraft/server.txt`) and handed to the game as an environment
-variable, so nothing has to be edited by hand. Some text of the game comes from
-the global server in English; that is expected.
-
-If the window ever stays black anyway, send these two files from the folder
-next to `Fruitcraft.exe`:
-
-| File | Written by |
-|---|---|
-| `fruitcraft.log` | the launcher (server choice, probes, engine pid, exit code) |
-| `fruitcraft-engine.log` | the game bootstrap (`player/load` results, runtime errors, stage watchdog) |
-
-## Run — Windows
-
-1. Extract the zip anywhere you can write.
-2. Double-click `game/Fruitcraft.exe`.
-3. The launcher window opens, drawn with the game's own art:
-   four profiles (RTL, profile 1 right-most), **شروع / ساخت پروفایل / خروج**,
-   a name field, and the **سرور:** row (ایران / خودکار / جهانی).
-   Press **شروع** (or Enter) and the game starts in landscape.
-
-Per-profile data: `%APPDATA%\Fruitcraft\profiles\pN`. Logs next to the exe:
-`fruitcraft.log` (launcher) and `fruitcraft-engine.log` (game).
-
-## Screenshots
-
-| Launcher v0.1.13, Windows — with the سرور: row | Linux launcher — same row |
-|---|---|
-| ![launcher](docs/shots/windows-launcher-v013.png) | ![linux](docs/shots/linux-launcher-v013.png) |
-
-| In game (global server), Persian, landscape |
-|---|
-| ![game](docs/shots/windows-game-v013-story.png) |
-
-## Run — Linux
+**لینوکس:** پیش‌نیازها را نصب کن و `Fruitcraft` را اجرا کن:
 
 ```bash
-sudo apt install python3 python3-pil python3-tk wine64 xdotool   # Debian/Ubuntu
-# Fedora: sudo dnf install python3-pillow python3-tkinter wine xdotool
-chmod +x Fruitcraft && ./Fruitcraft
+sudo apt install python3 python3-tk python3-pil python3-pil.imagetk wine
+cd Fruitcraft && ./Fruitcraft
 ```
 
-The launcher looks and behaves exactly like the Windows one (same RTL layout,
-same in-game assets, same **سرور:** row). The game itself runs on the bundled Solar2D 2026 runtime
-through Wine; each profile gets its own Wine prefix under
-`~/.local/share/Fruitcraft/profiles/pN`. First run of a profile prepares the
-prefix (1–3 min, shown in the launcher), later runs are fast.
+### لانچر
 
-Verified end-to-end on Wine 11.22 (staging, wow64) + Mesa llvmpipe on a plain X
-server: launcher → شروع → 960×640 landscape splash with the Persian logo →
-the game's loading scene. Persian text renders correctly inside Wine without any
-font configuration.
+* چهار پروفایل (پروفایل ۱ سمت راست). روی کارت بزن تا انتخاب شود، نام را در
+  کادر «نام:» بنویس. «ساخت پروفایل» اولین جای خالی را می‌سازد.
+* «شروع» یا Enter بازی را اجرا می‌کند؛ بعد از بسته شدن بازی، لانچر برمی‌گردد.
+* ردیف «سرور:»
+  * **ایران** — `iran.fruitcraft.ir` (داخل ایران، بدون فیلترشکن)
+  * **خودکار** — همان انتخاب خود بازی (ساعت ایران ← سرور ایران، وگرنه جهانی)،
+    و اگر آن سرور جواب ندهد، سرور دیگر
+  * **جهانی** — `global.fruitcraft.co` (خارج از ایران یا با فیلترشکن)
+* اگر سرور انتخاب‌شده جواب ندهد، لانچر قبل از اجرا می‌پرسد («اجرا» / «بازگشت»).
+* ردیف گرافیک (ویندوز): **«گرافیک: خودکار»** کارت گرافیک را بررسی می‌کند و اگر
+  OpenGL 2.1 نداشت (درایور نصب‌نشده، ماشین مجازی، ریموت دسکتاپ) خودش با گرافیک
+  نرم‌افزاری اجرا می‌کند؛ **«گرافیک: ایمن»** همیشه گرافیک نرم‌افزاری (Mesa llvmpipe،
+  کندتر) است. اگر بازی پنجرهٔ خطای OpenGL داد، لانچر خودش با گرافیک ایمن دوباره اجرا می‌کند.
+* بازی مثل گوشی افقی است و در پنجره با حفظ نسبت (letterbox) جا می‌شود.
+* در ویندوز هر پروفایل ذخیره و شناسهٔ دستگاه جدا دارد (پروفایل ۱ همان داده‌های
+  نسخه‌های قبل است). در لینوکس هر پروفایل محیط Wine جدا دارد.
 
-## Layout
+### اگر مشکلی بود
+
+این دو فایل را بفرست (کنار `Fruitcraft.exe`؛ اگر آن پوشه قابل نوشتن نباشد در
+`%LOCALAPPDATA%\Fruitcraft\logs`):
+
+* `fruitcraft.log` — لانچر (سرور، بررسی اتصال، اجرای موتور، کد خروج)
+* `fruitcraft-engine.log` — خود بازی (خطاها، `player/load`، وضعیت صفحه)
+
+---
+
+## English
+
+### Download and run
+
+Get the zips from the [Releases page](https://github.com/zhufyer/fruitcraft-pc/releases).
+
+| Platform | Package | How |
+|---|---|---|
+| Windows 10/11 x64 | `fruitcraft-v…-windows.zip` | extract to an empty folder, run `Fruitcraft\Fruitcraft.exe` |
+| Linux x86-64 | `fruitcraft-v…-linux.zip` | `sudo apt install python3 python3-tk python3-pil python3-pil.imagetk wine`, then `./Fruitcraft` |
+
+Fedora: `sudo dnf install python3-tkinter python3-pillow-tk wine` ·
+Arch: `sudo pacman -S tk python-pillow wine`. `xdotool` is optional (renames the
+game window under Wine).
+
+### What the launchers do
+
+* Four profiles, right-to-left Persian UI drawn with the game's own splash art,
+  logo and fonts.
+* Server switch: **Iran** / **Auto** / **Global**. The choice is passed to the
+  game as `FRUITCRAFT_SERVER=mycountry|global`. *Auto* keeps the game's own
+  preference (Iran when the PC clock is on Iran time, otherwise Global) when
+  that host answers, and switches to the other one only when it does not.
+  The game itself picked the server from the timezone alone, which is what left
+  players abroad or on a VPN on a frozen black loading screen.
+* The server is probed (real HTTPS request) on a worker thread; an unreachable
+  server asks "start anyway / back" instead of hanging.
+* Starts the runtime, watches it (by process, never blocking on a hung window),
+  maximises a small/portrait window once, reports a crash or a window that stops
+  responding for 30 s, and returns to the picker when the game exits.
+* Graphics toggle (Windows): **«گرافیک: خودکار»** (Auto) probes the OpenGL
+  driver and uses the software-OpenGL engine copy (`engine-softgl\`, Mesa
+  llvmpipe) when the driver lacks OpenGL 2.1; **«گرافیک: ایمن»** (Safe) always
+  uses it. When the engine still shows its OpenGL error, the launcher restarts
+  it once with software OpenGL. Choice stored in `%APPDATA%\Fruitcraft\graphics.txt`.
+* Windows: profiles 2–4 get their own save folder and device id inside the
+  engine sandbox (`FRUITCRAFT_PROFILE_ISOLATION`); profile 1 keeps the 0.1.x
+  data. Linux: one Wine prefix per profile.
+
+Settings and data:
+
+| | Windows | Linux |
+|---|---|---|
+| profiles, last profile | `%APPDATA%\Fruitcraft\profiles\pN\profile.txt`, `lastprofile.txt` | `~/.local/share/Fruitcraft/profiles/pN/`, `last.txt` |
+| server choice | `%APPDATA%\Fruitcraft\server.txt` | `~/.config/fruitcraft/server.txt` |
+| logs | next to `Fruitcraft.exe`, else `%LOCALAPPDATA%\Fruitcraft\logs` | next to `fruitcraft.py`, else `~/.local/state/fruitcraft` |
+
+## Package layout
 
 ```
-game/
-├── Fruitcraft.exe            launcher (Rust, source in launcher-rust/)
-├── engine/                   Solar2D 2026.3738
-│   ├── Corona.Shell.exe      64-bit runtime (Corona Labs)
-│   ├── CoronaLabs.Corona.Native.dll, lua.dll, ALmixer, mfx/vcrun, …
-│   └── plugin_*.lua          safe no-op stubs for the mobile plugins
-├── FruitcraftEngine.exe      original mobile engine (fallback only)
-└── data/
-    ├── main.lua              bootstrap: runs the game's own bytecode
-    ├── config.lua            desktop content 960×640 (no orientation key)
-    ├── build.settings        window: maximized, title "Fruitcraft"
-    ├── config.lu             the game's own settings chunk (locale/market)
-    ├── plugin/               plugin stubs (ads / analytics / IAP / notifications)
-    └── assets…               Assets-SD, fonts (FA/EN), spine, Json, …
+Fruitcraft/                       (Windows zip)
+├── Fruitcraft.exe                launcher (Rust, launcher/windows)
+├── engine/                       Solar2D 2026.3738 runtime
+│   ├── Corona.Shell.exe, CoronaLabs.Corona.Native.dll, lua.dll, …
+│   └── Resources/
+├── engine-softgl/                same runtime + Mesa llvmpipe opengl32.dll ("safe" graphics)
+└── data/                         the game
+    ├── main.lua                  desktop bootstrap (ours)
+    ├── config.lua, build.settings  landscape, 320×480..568 content, letterBox (ours)
+    ├── plugin/                   no-op stubs for the mobile plugins (ours)
+    └── main.lu, *.lu, Assets-SD/, fonts/, …   original game files, unmodified
+
+Fruitcraft/                       (Linux zip)
+├── Fruitcraft                    shell entry point (dependency check)
+├── fruitcraft.py                 launcher (Python 3 + Tk + Pillow)
+├── labels/                       pre-shaped Persian labels (fallback without libraqm)
+└── game/engine, game/data        same as above, run through Wine
 ```
 
-The game logic is the developers' original Lua bytecode, unmodified, running on
-the official engine — no decompiled source is executed.
+## Repository layout
 
-## What this project adds
-
-| Part | Where |
+| Path | What |
 |---|---|
-| Windows launcher (Win32, Rust, game's own art + RTL Persian) | `launcher-rust/main.rs` |
-| Linux launcher (Python 3 + Tkinter + Pillow) | `linux/fruitcraft.py` |
-| Persian UI labels shaped with HarfBuzz at build time | `linux/tools/make_labels.py` → `linux/launcher/labels/` |
-| Lua 5.1 desktop bootstrap + plugin preloads | `game/data/main.lua` |
-| Landscape desktop content settings | `game/data/config.lua`, `build.settings` |
-| Native-plugin stubs | `game/data/plugin/`, `game/engine/plugin_*.lua` |
+| `launcher/windows/` | Windows launcher (Rust, `windows-sys` + `png`). `src/` platform-independent modules (settings, layout, server choice, art, logging, paths) with unit tests; `src/win/` the Win32 UI, probe, engine supervisor, alerts. `res/` icon, manifest, version info. |
+| `launcher/linux/` | Linux launcher, its unit tests and `tools/make_labels.py`. |
+| `game/engine/` | Solar2D runtime (binary, from Corona Labs). |
+| `game/data/` | Game data. Only `main.lua`, `config.lua`, `build.settings` and `plugin/` are ours. |
+| `game/original/resource.car` | The APK's original archive, kept unmodified for reference — **never** shipped (it forces a portrait 320×480 window). |
+| `tests/lua/` | Bootstrap tests against a stubbed Solar2D API (`lua5.1`). |
+| `scripts/package.sh` | Builds both zips. |
+| `.github/workflows/build.yml` | CI: lint, tests, cross-build, packaging, Windows smoke test with screenshots. |
+| `docs/` | Audit of 0.1.13, package READMEs, screenshots. |
 
-## Fixed engine/desktop bugs (all proven by real runs)
+## Building
 
-* old mobile engine → **"scenegraph start lu"** crash → replaced by Solar2D 2026.
-* `f:read("a")` (Lua 5.2 syntax) → `read("*a")`.
-* `load(string)` → `loadstring` (the engine is Lua 5.1).
-* plugin stubs written as `{{ }}` (invalid Lua) → real stubs, so
-  `require "plugin.notifications.v2"` no longer returns nil
-  (`cancelNotification` crash).
-* `resource.car` removed — the archive carried its own 320×480 SDK config and
-  overrode every window setting (portrait window).
-* `config.lu` runs again (it defines `_serverType`, `_profanityList`, metadata)
-  and the landscape content block is re-applied afterwards.
-* Game language forced to its native Persian data set (`_mainLang = "fa"`),
-  instead of being derived from the OS timezone.
-* Window: no `orientation` key on purpose — with one, the desktop shell picks a
-  portrait device profile; without it the window follows the 960×640 content.
-  The launcher also verifies the window really grew (1288×808 in the test run).
+```bash
+# toolchain (Debian/Ubuntu)
+sudo apt install gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 lua5.1 zip \
+                 python3-tk python3-pil python3-pil.imagetk
+rustup target add x86_64-pc-windows-gnu
+
+# tests
+(cd launcher/windows && cargo test && cargo clippy --target x86_64-pc-windows-gnu -- -D warnings)
+python3 -m unittest discover -s launcher/linux/tests
+lua5.1 tests/lua/test_bootstrap.lua
+
+# zips -> dist/
+scripts/package.sh
+```
+
+After changing a Persian text of the Linux launcher, run
+`python3 launcher/linux/tools/make_labels.py` (needs Pillow with libraqm).
+
+## Proven desktop fixes (kept in the bootstrap)
+
+* old mobile engine → "scenegraph start lu" crash → Solar2D 2026 runtime.
+* Lua 5.1 engine: `loadstring` and `read("*a")` (not `load(string)`/`read("a")`).
+* Real plugin stubs, so `require "plugin.notifications.v2"` is never nil.
+* No `resource.car` in the data folder (its config forced a portrait window).
+* `config.lu` runs (it defines `_serverType`, `_profanityList`, metadata), then the
+  landscape content block is re-applied.
+* `_mainLang = "fa"`: the game's Persian data set, not the OS timezone.
+* Landscape like the phone: `build.settings` sets `landscapeRight/Left` and a
+  maximized 1280×720 window; `config.lua` uses the game's own 320×480..568
+  content area with `letterBox`.
 
 ## Notes
 
-* Ads / IAP / analytics are disabled (mobile-only, plus safe stubs).
-* Online features (battle / leaderboard / tribe) need internet; the game shows
-  its own "Load Failed" dialog when offline.
-* The repo holds sources and screenshots; the zips are release assets only
-  (they exceed GitHub's file-size limit for git).
+* The game is an online client: without its server it stays on the loading screen.
+* Ads, in-app purchases and analytics are mobile-only and stubbed out.
+* The repository keeps sources only; zips are release assets (`.gitignore`d).
+* Audit of the 0.1.x code base: [docs/AUDIT.md](docs/AUDIT.md).

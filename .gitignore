@@ -1,0 +1,19 @@
+# build output
+/dist/
+/launcher/windows/target/
+*.zip
+
+# runtime files written next to the launchers / game during local runs
+fruitcraft.log
+fruitcraft.log.old
+fruitcraft-engine.log
+fruitcraft-engine.log.old
+.fruitcraft-write-test*
+/userdata/
+
+# python
+__pycache__/
+*.pyc
+
+# downloaded by scripts/fetch-softgl.sh
+/game/softgl/

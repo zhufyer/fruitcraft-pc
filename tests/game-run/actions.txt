@@ -1,0 +1,96 @@
+# <when>[!<unless scene>] <verb> <args>  (see run-windows.ps1); content is 512 x 320 points
+14!Scenes.ChooseDeck tap 256 200
+19!Scenes.ChooseDeck tap 256 200
+24!Scenes.ChooseDeck tap 256 200
+29!Scenes.ChooseDeck tap 256 200
+34!Scenes.ChooseDeck tap 256 200
+39!Scenes.ChooseDeck tap 256 200
+44!Scenes.ChooseDeck tap 256 200
+49!Scenes.ChooseDeck tap 256 200
+54!Scenes.ChooseDeck tap 256 200
+59!Scenes.ChooseDeck tap 256 200
+64!Scenes.ChooseDeck tap 256 200
+69!Scenes.ChooseDeck tap 256 200
+74!Scenes.ChooseDeck tap 256 200
+79!Scenes.ChooseDeck tap 256 200
+84!Scenes.ChooseDeck tap 256 200
+89!Scenes.ChooseDeck tap 256 200
+94!Scenes.ChooseDeck tap 256 200
+99!Scenes.ChooseDeck tap 256 200
+104!Scenes.ChooseDeck tap 256 200
+109!Scenes.ChooseDeck tap 256 200
+114!Scenes.ChooseDeck tap 256 200
+119!Scenes.ChooseDeck tap 256 200
+@Scenes.ChooseDeck+4 tap 256 160
+@Scenes.ChooseDeck+8 tap 256 160
+@Scenes.ChooseDeck+12 tap 256 160
+@Scenes.ChooseDeck+16 tap 256 160
+@Scenes.ChooseDeck+20 tap 256 160
+@Scenes.ChooseDeck+24 tap 256 160
+@Scenes.ChooseDeck+28 shot choosedeck
+@Scenes.ChooseDeck+30 tap 62 111
+@Scenes.ChooseDeck+34 tap 62 244
+@Scenes.ChooseDeck+38 shot choosedeck-selected
+# dismiss the sergeant dialog, then press the red attack button (content 434,292; appears after the dialog)
+@Scenes.ChooseDeck+42!Scenes.BattleAnimationScene tap 256 300
+@Scenes.ChooseDeck+48!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+50 shot attack-button
+@Scenes.ChooseDeck+52!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+56!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+60!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+64!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+68!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+72!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+76!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+80!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+84!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+88!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+92!Scenes.BattleAnimationScene tap 434 292
+@Scenes.ChooseDeck+96!Scenes.BattleAnimationScene tap 434 292
+# battle 1 animation ("touch the screen"), back on ChooseDeck after ~23 s for battle 2;
+# cards are on cooldown (15 s / 45 s): pick the almond card, dismiss the hint, press attack
+@Scenes.BattleAnimationScene+6 tap 256 200
+@Scenes.BattleAnimationScene+12 tap 256 200
+@Scenes.BattleAnimationScene+18 tap 256 200
+@Scenes.BattleAnimationScene+30 shot battle2-choosedeck
+@Scenes.BattleAnimationScene+44 tap 62 111
+@Scenes.BattleAnimationScene+48 shot battle2-selected
+@Scenes.BattleAnimationScene+51 tap 256 300
+@Scenes.BattleAnimationScene+55 tap 434 292
+@Scenes.BattleAnimationScene+59 tap 434 292
+@Scenes.BattleAnimationScene+63 tap 434 292
+@Scenes.BattleAnimationScene+67 tap 434 292
+@Scenes.BattleAnimationScene+71 tap 434 292
+@Scenes.BattleAnimationScene+75 tap 434 292
+@Scenes.BattleAnimationScene+79 tap 434 292
+@Scenes.BattleAnimationScene+83 tap 434 292
+@Scenes.BattleAnimationScene+87 tap 434 292
+@Scenes.BattleAnimationScene+91 tap 434 292
+@Scenes.BattleAnimationScene+95 tap 434 292
+@Scenes.BattleAnimationScene+99 tap 434 292
+@Scenes.BattleAnimationScene+103 tap 434 292
+@Scenes.BattleAnimationScene+107 tap 434 292
+@Scenes.BattleAnimationScene+111 tap 434 292
+@Scenes.BattleAnimationScene+115 tap 434 292
+@Scenes.BattleAnimationScene+119 tap 434 292
+@Scenes.BattleAnimationScene+123 tap 434 292
+@Scenes.BattleAnimationScene+127 tap 434 292
+@Scenes.BattleAnimationScene+131 tap 434 292
+@Scenes.BattleAnimationScene+135 tap 434 292
+@Scenes.BattleAnimationScene+139 tap 434 292
+@Scenes.BattleAnimationScene+143 tap 434 292
+@Scenes.BattleAnimationScene+147 tap 434 292
+@Scenes.BattleAnimationScene+151 tap 434 292
+@Scenes.BattleAnimationScene+155 tap 434 292
+@Scenes.BattleAnimationScene+159 tap 434 292
+@Scenes.BattleAnimationScene+163 tap 434 292
+@Scenes.BattleAnimationScene+167 tap 434 292
+@Scenes.BattleAnimationScene+171 tap 434 292
+@Scenes.BattleAnimationScene+175 tap 434 292
+@Scenes.BattleAnimationScene+179 tap 434 292
+@Scenes.BattleAnimationScene+183 tap 434 292
+@Scenes.BattleAnimationScene+187 tap 434 292
+@Scenes.BattleAnimationScene+191 tap 434 292
+@Scenes.BattleAnimationScene+195 tap 434 292
+@Scenes.BattleAnimationScene+199 tap 434 292
+@Scenes.BattleAnimationScene+120 shot after-battle2

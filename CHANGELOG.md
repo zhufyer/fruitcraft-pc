@@ -1,5 +1,94 @@
 # Changelog
 
+## v0.2.1 - the game runs on PCs without a graphics driver
+
+**Graphics**
+* The Solar2D runtime needs OpenGL 2.1; Windows without a real driver (basic
+  display adapter, VM, remote desktop) only has OpenGL 1.1 and the engine
+  stopped with "OpenGL 2.1 required". The Windows zip now also ships
+  `engine-softgl\` = the same runtime + Mesa llvmpipe `opengl32.dll`
+  (software rendering, licence in `MESA-LICENSE.txt`).
+* New launcher toggle **«گرافیک: خودکار / ایمن»**: *Auto* probes the driver
+  and uses software OpenGL only when needed; *Safe* always uses it. If the
+  engine still shows its OpenGL error window, the launcher restarts it once
+  with software OpenGL. Stored in `%APPDATA%\Fruitcraft\graphics.txt`.
+
+**Game window**
+* Landscape like the phone game: the original 320 x 480..568 content area with
+  `letterBox` (0.2.0 used a 960x640 content area), maximized
+  1280x720 landscape window.
+* Bootstrap shims for the mobile-only `todNative` bridge, the store and the
+  Android back key (the desktop runtime has none of them).
+
+**Launcher**
+* Shows the profile name used at start; no false "no window" log line after
+  the game window was seen.
+
+**Testing**
+* New CI workflow `game-run`: starts the real game from the packaged zip on a
+  Windows runner (llvmpipe) and under Wine, traces scenes, plays scripted taps
+  (`tests/game-run/actions.txt`) and uploads screenshots. Verified: global
+  server `player/load` 200, Loading -> TutorialStartScene -> ChooseDeck
+  (card selection and the attack button of the first tutorial battle).
+
+## v0.2.0 - full rewrite
+
+Everything that ships is now built from this repository by a script and CI.
+The full list of problems found in 0.1.13 is in [docs/AUDIT.md](docs/AUDIT.md).
+
+**Repository**
+* The 0.1.13 sources were never committed (server switch, fixed bootstrap,
+  plugin stubs, Linux assets); the repo held 0.1.12/0.1.09-era code. All of it
+  is rewritten here and matches what is packaged.
+* Old release zips removed from git (history untouched), `.gitignore` added,
+  dead C launcher, prebuilt `Fruitcraft.exe`/`icon.o`, `7za.exe` and the unused
+  `FruitcraftEngine.exe` removed.
+* Real layout: `game/engine/` (Solar2D runtime, once - no duplicate DLLs),
+  `game/data/` (game + our bootstrap), `launcher/windows/`, `launcher/linux/`.
+  `resource.car` moved out of the data folder to `game/original/`.
+* `scripts/package.sh` builds both zips; GitHub Actions runs lint + tests,
+  cross-builds the launcher, packages, and smoke-tests the Windows zip.
+
+**Windows launcher (Rust)** - split into modules (`settings`, `layout`,
+`server`, `art`, `paths`, `log`, `win/{ui,engine,probe,alert,sys}`), typed
+`windows-sys` bindings instead of hand-written FFI, unit tests.
+* Fixed: stack overflow in `WSAStartup`, wrong Uniscribe struct layouts,
+  broken `CreateProcessW` junction calls, endless address loop in the probe,
+  launcher hanging on a hung game window, hidden game window, global-mutex
+  re-entrancy, "OK" button labelled "Cancel", wrong Persian letter forms.
+* Text is shaped by Windows itself (`DrawTextW` + `DT_RTLREADING`) with the
+  game's fonts loaded privately; anti-aliased cards and buttons with real alpha.
+* Server probe is a real HTTPS request (WinHTTP, system proxy) on a worker
+  thread; the window stays responsive and an unreachable server asks
+  "اجرا / بازگشت" instead of blocking.
+* Auto server = the game's own preference (Iran time zone → Iran) when it
+  answers, the other server only when it does not.
+* Engine started with `std::process::Command` (Unicode environment, quoted
+  arguments), watched by process id, never blocked by a hung window; crash and
+  "not responding" reports; back to the picker afterwards.
+* Profiles 2-4 now really are separate on Windows (own save folder and device
+  id via `FRUITCRAFT_PROFILE_ISOLATION`); profile 1 keeps the 0.1.x data.
+* "Create profile" uses the first free slot and never overwrites; arrow keys
+  follow the RTL layout; hand cursor and hover reset; name limited to 32 chars.
+* Single instance, logs fall back to `%LOCALAPPDATA%` when the folder is
+  read-only, log rotation, panic reporting, embedded manifest + version info.
+
+**Linux launcher (Python)**
+* Same layout, texts and behaviour as Windows; art and fonts read from the game.
+* Probe and first-run `wineboot` run in the background - no frozen window.
+* Persian shaped with Pillow/libraqm at run time (profile names too), with
+  pre-rendered fallbacks for every fixed text; Persian dialogs.
+* Passes `FRUITCRAFT_LOGDIR`, `FRUITCRAFT_PROFILE`; dependency check now
+  covers `python3-pil.imagetk`; XDG paths compatible with 0.1.x.
+
+**Lua bootstrap (`game/data/main.lua`)** - one copy, rewritten.
+* Keeps every proven fix (Lua 5.1 `loadstring`/`read("*a")`, real plugin
+  stubs, no `resource.car`, `config.lu` then landscape re-apply, `_mainLang="fa"`).
+* Fixed: error handler on `runtime` (nil) → `Runtime`; alert shown before exit;
+  stray debug print; unset `FRUITCRAFT_SERVER` now keeps the game's choice;
+  network alert names the real host; one log file with rotation.
+* Tested with `tests/lua/test_bootstrap.lua` against a stubbed Solar2D API.
+
 ## v0.1.13 - server switch inside the launcher (Iran / Auto / Global)
 
 **The bug behind the black window.** `data/config.lu` picked the game server
