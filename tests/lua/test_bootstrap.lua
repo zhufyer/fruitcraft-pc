@@ -25,7 +25,8 @@ local function run(case)
   local dir = os.tmpname(); os.remove(dir); sh("mkdir -p '" .. dir .. "/logs'")
   sh("cp '" .. BOOTSTRAP .. "' '" .. dir .. "/main.lua'")
   sh("cp -r '" .. PLUGIN_DIR .. "' '" .. dir .. "/plugin'")
-  write(dir .. "/config.lu", case.config or "_serverType = 'mycountry'; _isMyCountry = true; _mainLang = 'en'")
+  write(dir .. "/config.lu", case.config or
+    "_serverType = 'mycountry'; _isMyCountry = true; _mainLang = 'en'; application = { content = { width = 320, height = 480 } }")
   write(dir .. "/Scenes.Test.lu", "return { name = 'scene' }")
   if case.main ~= false then
     write(dir .. "/main.lu", case.main or [[
@@ -67,7 +68,8 @@ local function run(case)
   package.loaded.lfs = { mkdir = function(p) os.execute("mkdir -p '" .. p .. "'") end }
   local requests = {}
   _G.network = { request = function(url, method, listener) requests[#requests + 1] = { url = url, listener = listener } end }
-  _G.application = nil
+  -- what the engine left after running our config.lua
+  _G.application = { content = { width = 320, height = 568, scale = "letterBox" } }
   for _, g in ipairs({ "_serverType", "_isMyCountry", "_mainLang", "ran_main", "scene", "notifications", "admob" }) do
     _G[g] = nil
   end
@@ -91,7 +93,12 @@ do
   check(type(_G.notifications) == "table" and type(_G.notifications.cancelNotification) == "function",
     "plugin.notifications.v2 stub has cancelNotification")
   check(_G.admob.show() == nil, "stub calls are no-ops")
-  check(application and application.content and application.content.width == 960, "landscape content re-applied")
+  check(application and application.content and application.content.height == 568, "desktop content block re-applied after config.lu")
+  check(type(todNative) == "table" and todNative.onStart() == nil, "todNative bridge present")
+  check(todNative.metrixSDK({ operation = "GetMetrixUserId" }) == "", "todNative Get* answers a string")
+  check(todNative.firebaseSDK({ operation = "GetDeviceId" }) == "REALDEVICE", "todNative GetDeviceId = device id")
+  check(type(require("store")) == "table" and require("store").isActive == false, "store stand-in")
+  check(type(r.listeners.key) == "function", "escape/back key listener registered")
   check(type(r.listeners.unhandledError) == "function", "unhandledError listener registered")
   check(r.listeners.unhandledError({ errorMessage = "boom" }) == true and #r.alerts == 1, "runtime error alerted once")
   r.listeners.unhandledError({ errorMessage = "again" })

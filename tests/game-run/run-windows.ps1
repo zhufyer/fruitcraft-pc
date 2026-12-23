@@ -9,6 +9,8 @@
 
   actions.txt: one action per line, "<second> <verb> <args>":
     30 click 0.5 0.8        left click at 50 % / 80 % of the game's client area
+    35 tap 256 160          left click at game content coordinates (letterboxed
+                            -ContentW x -ContentH points, default 512 x 320)
     40 key {ESC}            WScript SendKeys syntax
     50 type hello           literal text
     60 shot name            extra screenshot
@@ -21,7 +23,10 @@ param(
   [int] $Seconds = 240,
   [int] $Every = 10,
   [string] $Actions = "",
-  [string] $SoftGL = ""
+  [string] $SoftGL = "",
+  [double] $ContentW = 512,
+  [double] $ContentH = 320,
+  [switch] $ShotAfterAction
 )
 $ErrorActionPreference = "Continue"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -156,6 +161,17 @@ while ($script:clock.Elapsed.TotalSeconds -lt $Seconds) {
         [W]::Click($x, $y)
         Note "click $($a.Arg) -> screen $x,$y"
       }
+      "tap" {
+        $xy = $a.Arg -split "\s+"
+        $c = New-Object W+RECT; [void][W]::GetClientRect($h, [ref]$c)
+        $pt = New-Object W+POINT; [void][W]::ClientToScreen($h, [ref]$pt)
+        $scale = [Math]::Min($c.R / $ContentW, $c.B / $ContentH)
+        $ox = ($c.R - $ContentW * $scale) / 2; $oy = ($c.B - $ContentH * $scale) / 2
+        $x = [int]($pt.X + $ox + [double]$xy[0] * $scale); $y = [int]($pt.Y + $oy + [double]$xy[1] * $scale)
+        [void][W]::SetForegroundWindow($h); Start-Sleep -Milliseconds 200
+        [W]::Click($x, $y)
+        Note "tap $($a.Arg) -> screen $x,$y"
+      }
       "key" { [void][W]::SetForegroundWindow($h); Start-Sleep -Milliseconds 200; $ws.SendKeys($a.Arg); Note "key $($a.Arg)" }
       "type" { [void][W]::SetForegroundWindow($h); Start-Sleep -Milliseconds 200; $ws.SendKeys($a.Arg); Note "type $($a.Arg)" }
       "shot" { Shot $a.Arg; Note "shot $($a.Arg)" }
@@ -167,6 +183,10 @@ while ($script:clock.Elapsed.TotalSeconds -lt $Seconds) {
           }
         }
       }
+    }
+    if ($ShotAfterAction -and $a.Verb -ne "shot") {
+      Start-Sleep -Milliseconds 1500
+      Shot ("a{0:000}-{1}" -f [int]$t, $a.Verb)
     }
   }
   if ($t -ge $nextShot) { Shot ("t{0:000}" -f [int]$t); $nextShot += $Every }

@@ -418,3 +418,19 @@ if not ok then
   fclog("ERROR", "main.lu: " .. tostring(run_err))
   alert_once("boot-error", "خطا در شروع بازی:\n" .. tostring(run_err) .. SEND_LOGS)
 end
+
+-- FRUITCRAFT_DEBUG=1: log every scene / overlay change (used by the CI run).
+if getenv("FRUITCRAFT_DEBUG") == "1" then
+  local last
+  timer.performWithDelay(1000, function()
+    local okc, composer = pcall(require, "composer")
+    if not okc then return end
+    local state = string.format("scene=%s overlay=%s back=%s",
+      tostring(composer.getSceneName("current")), tostring(composer.getSceneName("overlay")),
+      tostring(_G._backAction))
+    if state ~= last then
+      last = state
+      fclog("scene", state)
+    end
+  end, 0)
+end

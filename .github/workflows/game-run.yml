@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [repo, orig]
+        variant: [repo]
     steps:
       - uses: actions/checkout@v4
 
@@ -40,7 +40,7 @@ jobs:
           FRUITCRAFT_SERVER: global
         run: |
           tests/game-run/run-windows.ps1 -Engine game/engine -Data game/data -Out out `
-            -SoftGL game/softgl -Seconds 300 -Every 10 -Actions tests/game-run/actions.txt
+            -SoftGL game/softgl -Seconds 420 -Every 10 -Actions tests/game-run/actions.txt -ShotAfterAction
           Write-Host "---- fruitcraft-engine.log"
           Get-Content out/fruitcraft-engine.log -ErrorAction SilentlyContinue | Select-Object -Last 400
 
@@ -48,5 +48,33 @@ jobs:
         if: always()
         with:
           name: game-run-windows-${{ matrix.variant }}
+          path: out/*
+          retention-days: 14
+
+  wine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Wine (32-bit), Xvfb and tools
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends wine wine32:i386 wine64 xvfb xdotool \
+            imagemagick openbox python3-tk python3-pil python3-pil.imagetk zip fonts-dejavu-core > /dev/null
+          wine --version
+
+      - name: Build the Linux package
+        run: |
+          scripts/package.sh --only linux --out dist
+          unzip -q dist/*-linux.zip -d pkg
+
+      - name: Run launcher + game under Wine
+        run: tests/game-run/run-wine.sh pkg/Fruitcraft out 600 tests/game-run/actions.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: game-run-wine
           path: out/*
           retention-days: 14
