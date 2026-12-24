@@ -545,6 +545,7 @@ if ($UpdateSetup -and (Test-Path $UpdateSetup) -and (Test-Path "$installDir\Frui
   $slog = Get-Content "$env:TEMP\FruitcraftUpdate\setup.log" -ErrorAction SilentlyContinue
   $slog | ForEach-Object { Note "setup.log: $_" }
   (Launcher-Log | Select-String -SimpleMatch "update:" | Select-Object -Last 12) | ForEach-Object { Note "launcher: $_" }
+  Check ((@($slog) -match "\] installed$").Count -gt 0) "update: the silent setup installed the new build (setup.log)"
   Check ($null -ne $back) "update: the setup reinstalled silently and started the launcher again"
   Check (Test-Path "$installDir\update-test-build.txt") "update: the newer test build is installed in the same folder"
   Check ((Launcher-Log | Select-String -SimpleMatch "(mirror 2)") -ne $null) "update: the dead first mirror fell back to the second URL"

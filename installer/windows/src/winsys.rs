@@ -230,6 +230,24 @@ pub fn remove_shortcuts() {
     let _ = powershell(REMOVE_SCRIPT, &[("FC_NAME", OsStr::new(SHORTCUT_NAME))]);
 }
 
+/// Waits up to `ms` for a process to exit (true: gone or never there).
+pub fn wait_process(pid: u32, ms: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    // SAFETY: plain process handle, closed below.
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return true;
+        }
+        let r = WaitForSingleObject(h, ms);
+        CloseHandle(h);
+        r == 0
+    }
+}
+
 /// Starts the installed launcher.
 pub fn launch(dir: &Path) -> io::Result<()> {
     Command::new(dir.join(LAUNCHER))

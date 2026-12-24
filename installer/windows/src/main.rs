@@ -4,7 +4,7 @@
 //! ```text
 //! fruitcraft-setup.exe                         the setup window
 //! fruitcraft-setup.exe --silent [--dir D] [--no-desktop] [--no-startmenu] [--launch]
-//! fruitcraft-setup.exe --silent --update --dir D --launch
+//! fruitcraft-setup.exe --silent --update --launch --wait-pid P --dir D
 //!                         launcher auto-update: waits for the launcher to close,
 //!                         keeps shortcuts as they are, logs to %TEMP%\FruitcraftUpdate\setup.log
 //! uninstall.exe --uninstall [--silent] [--dir D] [--remove-data]
@@ -43,6 +43,8 @@ pub struct Args {
     pub page: Option<String>,
     /// Started by the launcher's auto-update.
     pub update: bool,
+    /// The launcher process to wait for (auto-update).
+    pub wait_pid: Option<u32>,
 }
 
 pub fn parse(args: &[String]) -> Args {
@@ -66,6 +68,7 @@ pub fn parse(args: &[String]) -> Args {
         remove_data: has("--remove-data"),
         page: value("--page"),
         update: has("--update"),
+        wait_pid: value("--wait-pid").and_then(|v| v.parse().ok()),
     }
 }
 
@@ -138,6 +141,17 @@ fn silent(a: &Args) -> i32 {
             opts.dir.display()
         ));
         // the launcher closes itself right after starting us
+        if let Some(pid) = a.wait_pid {
+            let gone = winsys::wait_process(pid, 60_000);
+            log(&format!(
+                "launcher pid {pid} {}",
+                if gone {
+                    "has exited"
+                } else {
+                    "still running after 60 s"
+                }
+            ));
+        }
         if !install::wait_unlocked(&opts.dir, std::time::Duration::from_secs(60)) {
             log("the launcher / game is still running after 60 s");
         }
@@ -206,7 +220,8 @@ mod tests {
         let a = parse(&v("--page options"));
         assert_eq!(a.page.as_deref(), Some("options"));
         assert!(!a.update);
-        let a = parse(&v("--silent --update --launch --dir D"));
+        let a = parse(&v("--silent --update --launch --wait-pid 42 --dir D"));
         assert!(a.update && a.launch && a.silent);
+        assert_eq!(a.wait_pid, Some(42));
     }
 }

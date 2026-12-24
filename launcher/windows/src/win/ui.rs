@@ -3883,15 +3883,18 @@ fn run_deferred(hwnd: HWND, list: Vec<Deferred>) {
             }
             Deferred::RunSetup(setup, dir) => {
                 let started = std::process::Command::new(&setup)
-                    .args(["--silent", "--update", "--launch", "--dir"])
+                    .args(["--silent", "--update", "--launch", "--wait-pid"])
+                    .arg(std::process::id().to_string())
+                    .arg("--dir")
                     .arg(&dir)
                     .current_dir(setup.parent().unwrap_or(&dir))
                     .spawn();
                 match started {
                     Ok(child) => {
                         logf!(
-                            "update: started {} --silent --update --launch --dir {} (pid {}); closing the launcher",
+                            "update: started {} --silent --update --launch --wait-pid {} --dir {} (pid {}); closing the launcher",
                             setup.display(),
+                            std::process::id(),
                             dir.display(),
                             child.id()
                         );

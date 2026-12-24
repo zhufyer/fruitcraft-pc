@@ -409,7 +409,16 @@ pub fn update_progress(done: u64, total: u64, mirror: usize) -> String {
 }
 
 pub fn update_failed(err: &str) -> String {
-    format!("به‌روزرسانی انجام نشد: {err}")
+    let why = if err.contains("SHA-256") {
+        "فایل دانلودشده با امضای SHA-256 این نسخه یکی نیست و اجرا نشد."
+    } else if err.contains("no answer") || err.contains("cannot connect") || err.contains("HTTP") {
+        "سرور دانلود (سایت و گیت‌هاب) پاسخ نداد. اینترنت را بررسی کن و دوباره تلاش کن."
+    } else if err.contains("interrupted") || err.contains("got ") || err.contains("size") {
+        "دانلود نیمه‌کاره ماند. دوباره تلاش کن."
+    } else {
+        err
+    };
+    format!("به‌روزرسانی انجام نشد: {why}")
 }
 
 pub fn update_up_to_date(version: &str) -> String {

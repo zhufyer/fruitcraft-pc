@@ -177,11 +177,25 @@ pub fn extract(file: &mut File, span: Span, e: &Entry, dest: &Path) -> io::Resul
         let _ = fs::remove_file(&tmp);
         return Err(bad(&format!("{}: size {} != {}", e.path, written, e.size)));
     }
-    if dest.exists() {
-        fs::remove_file(dest)?;
+    if dest.exists() && fs::remove_file(dest).is_err() {
+        // a program that is still mapped (a launcher that is just closing)
+        // cannot be deleted, but it can be renamed out of the way
+        let old = dest.with_extension(OLD_EXT);
+        let _ = fs::remove_file(&old);
+        if let Err(e) = fs::rename(dest, &old) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
     }
-    fs::rename(&tmp, dest)
+    let r = fs::rename(&tmp, dest);
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    r
 }
+
+/// Extension of a replaced file that could not be deleted yet.
+pub const OLD_EXT: &str = "fcsetup-old";
 
 #[cfg(test)]
 mod tests {

@@ -172,6 +172,13 @@ pub fn install(pkg: &Package, opts: &Options, progress: &Progress) -> io::Result
         done += e.size;
     }
     progress.set(total, total, UNINSTALLER);
+    remove_leftovers(
+        dir,
+        &pkg.entries
+            .iter()
+            .map(|e| e.path.clone())
+            .collect::<Vec<_>>(),
+    );
 
     // files of the old version that the new one no longer has
     let new: std::collections::HashSet<&str> =
@@ -200,6 +207,22 @@ pub fn install(pkg: &Package, opts: &Options, progress: &Progress) -> io::Result
     }
     progress.set(total, total, "");
     Ok(())
+}
+
+/// Replaced files that were still in use (`*.fcsetup-old`) and interrupted
+/// extractions (`*.fcsetup-part`).
+fn remove_leftovers(dir: &Path, files: &[String]) {
+    for f in files {
+        if let Some(rel) = payload::safe_relative(f) {
+            let p = dir.join(rel);
+            for ext in [payload::OLD_EXT, "fcsetup-part"] {
+                let x = p.with_extension(ext);
+                if x.is_file() {
+                    let _ = fs::remove_file(&x);
+                }
+            }
+        }
+    }
 }
 
 fn write_uninstaller(setup: &Path, span: Span, dest: &Path) -> io::Result<()> {
@@ -245,6 +268,7 @@ pub fn uninstall(dir: &Path, remove_data: bool, progress: &Progress) -> io::Resu
         }
     }
     let files = read_manifest(dir);
+    remove_leftovers(dir, &files);
     let total = files.len().max(1) as u64;
     for (i, f) in files.iter().enumerate() {
         progress.set(i as u64, total, f);
