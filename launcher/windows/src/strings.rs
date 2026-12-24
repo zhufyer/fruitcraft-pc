@@ -361,6 +361,73 @@ pub const CONSOLE_FILTER_HINT: &str = "جستجو / فیلتر";
 pub const CONSOLE_WAITING: &str =
     "در انتظار رویدادهای بازی… (حالت دیباگ باید روشن باشد و بازی اجرا شود)";
 
+// ------------------------------------------------------------------ auto-update (0.2.2)
+
+pub const TAG_UPDATE: &str = "UPDATE";
+pub const SET_UPDATE: &str = "بررسی خودکار به‌روزرسانی";
+pub const SET_UPDATE_SUB: &str = "هر بار که لانچر باز می‌شود نسخهٔ تازه را بررسی می‌کند";
+pub const CHECK_UPDATE: &str = "بررسی به‌روزرسانی";
+pub const UPDATE_CHECKING: &str = "در حال بررسی نسخهٔ تازه…";
+pub const UPDATE_NOW: &str = "به‌روزرسانی";
+pub const UPDATE_RETRY: &str = "تلاش دوباره";
+pub const UPDATE_LATER: &str = "بعداً";
+pub const UPDATE_CANCEL: &str = "لغو";
+pub const UPDATE_NOTES: &str = "تازه‌های این نسخه";
+pub const UPDATE_NO_NOTES: &str = "یادداشتی برای این نسخه منتشر نشده است.";
+pub const UPDATE_INSTALL_NOTE: &str =
+    "لانچر بسته می‌شود، نسخهٔ تازه در همین پوشه نصب می‌شود و دوباره باز می‌شود. پروفایل‌ها، ذخیره‌ها و debug.config دست نمی‌خورند.";
+pub const UPDATE_PORTABLE_NOTE: &str =
+    "این نسخهٔ قابل‌حمل است: فایل zip تازه دانلود و بررسی می‌شود و پوشه‌اش باز می‌شود.";
+pub const UPDATE_INSTALLING: &str = "فایل سالم است؛ نصب نسخهٔ تازه…";
+
+pub fn update_title(version: &str) -> String {
+    format!("نسخهٔ {version} آماده است")
+}
+
+pub fn update_sub(current: &str, channel: &str, published: &str) -> String {
+    let mut s = format!("نسخهٔ فعلی {current}");
+    if !channel.is_empty() {
+        s.push_str(&format!("  ·  {channel}"));
+    }
+    if !published.is_empty() {
+        s.push_str(&format!(
+            "  ·  {}",
+            published.chars().take(10).collect::<String>()
+        ));
+    }
+    s
+}
+
+pub fn update_progress(done: u64, total: u64, mirror: usize) -> String {
+    let mb = |b: u64| format!("{:.1}", b as f64 / 1_048_576.0);
+    let src = if mirror == 0 {
+        "سایت"
+    } else {
+        "گیت‌هاب"
+    };
+    format!("دانلود از {src}: {} از {} مگابایت", mb(done), mb(total))
+}
+
+pub fn update_failed(err: &str) -> String {
+    format!("به‌روزرسانی انجام نشد: {err}")
+}
+
+pub fn update_up_to_date(version: &str) -> String {
+    format!("نسخهٔ {version} تازه‌ترین نسخه است.")
+}
+
+pub fn update_available_status(version: &str) -> String {
+    format!("نسخهٔ {version} آماده است: درباره ← بررسی به‌روزرسانی")
+}
+
+pub fn update_check_failed(err: &str) -> String {
+    format!("بررسی به‌روزرسانی ممکن نشد ({err})")
+}
+
+pub fn update_zip_ready(path: &str) -> String {
+    format!("نسخهٔ تازه دانلود و بررسی شد:\n{path}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

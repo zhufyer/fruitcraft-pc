@@ -58,5 +58,60 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(missing, [], "run tools/make_labels.py")
 
 
+class UpdateTest(unittest.TestCase):
+    def test_versions(self):
+        self.assertTrue(fc.is_newer("0.2.3", "0.2.2"))
+        self.assertTrue(fc.is_newer("v0.10", "0.9.9"))
+        self.assertFalse(fc.is_newer("0.2.2", "0.2.2"))
+        self.assertFalse(fc.is_newer("0.2.2-beta", "0.2.2"))
+
+    def test_manifest_and_verified_download(self):
+        import hashlib
+        import http.server
+        import json
+        import threading
+        os.environ["no_proxy"] = os.environ["NO_PROXY"] = "127.0.0.1,localhost"
+        data = os.urandom(5000)
+        sha = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "fruitcraft-v9.0.0-linux.zip"), "wb") as f:
+                f.write(data)
+            handler = lambda *a, **k: http.server.SimpleHTTPRequestHandler(*a, directory=d, **k)  # noqa: E731
+            httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
+            httpd.RequestHandlerClass.log_message = lambda *a: None
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            port = httpd.server_address[1]
+            try:
+                good = "http://127.0.0.1:%d/fruitcraft-v9.0.0-linux.zip" % port
+                dead = "http://127.0.0.1:1/fruitcraft-v9.0.0-linux.zip"
+                m = fc.parse_manifest(json.dumps({"version": "v9.0.0", "notes_fa": "x",
+                                                  "linux": {"zip_url": dead, "zip_fallback_url": good,
+                                                            "sha256": sha, "size": len(data)}}))
+                self.assertEqual(m["version"], "9.0.0")
+                self.assertEqual(m["linux"]["urls"], [dead, good])
+                out = os.path.join(d, "out")
+                path = fc.download_verified(m["linux"], out)
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), data)
+                bad = dict(m["linux"], sha256="0" * 64, urls=[good])
+                with self.assertRaises(OSError):
+                    fc.download_verified(bad, os.path.join(d, "out2"))
+                self.assertFalse(os.path.exists(os.path.join(d, "out2", "fruitcraft-v9.0.0-linux.zip")))
+            finally:
+                httpd.shutdown()
+        self.assertIsNone(fc.parse_manifest("{"))
+        self.assertIsNone(fc.parse_manifest('{"linux": {}}'))
+        m = fc.parse_manifest('{"version": "1.0", "linux": {"zip_url": "http://evil/x.zip"}}')
+        self.assertIsNone(m["linux"])
+
+    def test_switch(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "update.txt")
+            self.assertTrue(fc.update_enabled(p))
+            with open(p, "w") as f:
+                f.write("off\n")
+            self.assertFalse(fc.update_enabled(p))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@
 //! %APPDATA%\Fruitcraft\server.txt               "mycountry" | "auto" | "global"
 //! %APPDATA%\Fruitcraft\graphics.txt             "auto" | "software"   (0.2.1+)
 //! %APPDATA%\Fruitcraft\window.txt               "fullscreen" | "windowed" [scale %] (0.2.2+)
+//! %APPDATA%\Fruitcraft\update.txt               "auto" | "off": check for updates at start (0.2.2+)
 //! %APPDATA%\Fruitcraft\profiles\pN\profile.txt  profile N's name (file = profile exists)
 //! %APPDATA%\Fruitcraft\profiles\pN\profile.deleted.txt
 //!                                               a removed profile (its game data is kept)
@@ -71,6 +72,8 @@ pub struct Settings {
     pub graphics: GraphicsChoice,
     pub window: WindowMode,
     pub window_scale: u32,
+    /// Check the release manifest for a newer version at every start.
+    pub auto_update: bool,
     /// Existing profiles, ordered by id.
     pub profiles: Vec<Profile>,
 }
@@ -100,6 +103,14 @@ impl Settings {
                 (mode, scale)
             })
             .unwrap_or((WindowMode::Fullscreen, DEFAULT_SCALE));
+        let auto_update = read_trimmed(&dir.join("update.txt"))
+            .map(|s| {
+                !matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "off" | "0" | "no" | "false"
+                )
+            })
+            .unwrap_or(true);
         let mut profiles = Vec::new();
         for id in profile_ids(dir) {
             let file = profile_file(dir, id);
@@ -124,6 +135,7 @@ impl Settings {
             graphics,
             window,
             window_scale,
+            auto_update,
             profiles,
         }
     }
@@ -229,6 +241,12 @@ impl Settings {
         fs::write(self.dir.join("graphics.txt"), choice.as_str())
     }
 
+    pub fn save_auto_update(&mut self, on: bool) -> io::Result<()> {
+        self.auto_update = on;
+        fs::create_dir_all(&self.dir)?;
+        fs::write(self.dir.join("update.txt"), if on { "auto" } else { "off" })
+    }
+
     pub fn save_server(&mut self, choice: ServerChoice) -> io::Result<()> {
         self.server = choice;
         fs::create_dir_all(&self.dir)?;
@@ -324,8 +342,22 @@ mod tests {
         assert_eq!(s.window, WindowMode::Fullscreen);
         assert_eq!(s.window_scale, DEFAULT_SCALE);
         assert!(s.profiles.is_empty());
+        assert!(s.auto_update, "update checks are on by default");
         assert_eq!(s.next_id(), 1);
         assert!(!d.exists(), "loading must not create anything");
+    }
+
+    #[test]
+    fn auto_update_switch() {
+        let d = tmp("upd");
+        let mut s = Settings::load(&d);
+        s.save_auto_update(false).unwrap();
+        assert!(!Settings::load(&d).auto_update);
+        s.save_auto_update(true).unwrap();
+        assert!(Settings::load(&d).auto_update);
+        fs::write(d.join("update.txt"), "OFF\r\n").unwrap();
+        assert!(!Settings::load(&d).auto_update);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

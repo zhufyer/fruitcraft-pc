@@ -1,8 +1,36 @@
 # Changelog
 
-## v0.2.2 - ZHUFYER PLAY launcher, account card, debug mode, accounts per profile, borderless game, installer
+## v0.2.2 - ZHUFYER PLAY launcher, account card, debug mode, accounts per profile, borderless game, installer, auto-update
 
-Unreleased (branch `v0.2.2`).
+Pre-release (branch `v0.2.2`).
+
+**Auto-update**
+* The launcher reads the release manifest
+  `https://dev.staffwind.ir/fruitcraft-pc/latest.json` at start (switch
+  «بررسی خودکار به‌روزرسانی» in Settings, `update.txt`) and on «بررسی
+  به‌روزرسانی» in the Info tab. A newer version opens a ZHUFYER PLAY dialog
+  with the Persian release notes, a progress bar and the download source.
+* Downloads come through the website's `/dl/fruitcraft-pc/<tag>/<file>`
+  mirror first (reachable from Iran), the GitHub release URL second; the
+  file must match the manifest's size and SHA-256 before it is used.
+* Installed copies: the verified setup runs silently
+  (`--silent --update --launch --dir <same folder>`): it waits for the
+  launcher to close, installs per user into the same folder, keeps the
+  shortcuts, profiles, game saves and `debug.config`, and starts the
+  launcher again (`%TEMP%\FruitcraftUpdate\setup.log`). Portable zip copies
+  download the new zip and open its folder. Linux: a dialog offers the new
+  Linux zip, downloaded and verified into `~/Downloads`.
+* `FRUITCRAFT_UPDATE_URL` overrides the manifest URL (`off` disables);
+  CI updates the installed release to a newer test build from a local fake
+  manifest (dead first mirror, wrong hash refused, right hash installed).
+
+**Profile picture = the game's avatar**
+* The account snapshot now carries the avatar the player picked in the game:
+  `player/load` → `avatar_id`; `Models.Player` sets `mainPlayer.avatar =
+  Data.Avatars.getAvatarByID(avatar_id)` (`{id, image}`), and the image is the
+  game's own asset `Assets-SD/Avatars/Avatar<id>.png` (128 px, @2x 256 px).
+  The launcher cuts it to a circle for the sidebar row, the bottom summary
+  and the account card; profiles without a snapshot keep the coloured letter.
 
 **Brand (ZHUFYER PLAY publisher, ZHUFYER DEV developer)**
 * Launcher and installer redrawn in the brand-kit style: dark `#0A0C19` base,

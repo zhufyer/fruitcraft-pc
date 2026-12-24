@@ -524,6 +524,23 @@ pub fn composite_rgba(dst: &mut Image, src: &Image, x: i32, y: i32, alpha: u32) 
     }
 }
 
+/// `src` cropped to a centred square, scaled to `d` x `d` and cut to an
+/// anti-aliased circle (profile pictures).
+#[allow(dead_code)] // launcher only
+pub fn circle(src: &Image, d: i32) -> Image {
+    let mut out = cover(src, d, d);
+    let r = d as f32 / 2.0;
+    for y in 0..d {
+        for x in 0..d {
+            let cov = rr_coverage(x, y, 0.0, 0.0, d as f32, d as f32, r);
+            let i = (y * d + x) as usize;
+            let a = ((out.px[i] >> 24) as f32 * cov) as u32;
+            out.px[i] = (a << 24) | (out.px[i] & 0xFF_FFFF);
+        }
+    }
+    out
+}
+
 /// Straight -> premultiplied alpha (what GDI's AlphaBlend expects).
 #[allow(dead_code)]
 pub fn premultiplied(img: &Image) -> Image {
@@ -539,6 +556,14 @@ pub fn premultiplied(img: &Image) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn circle_cut() {
+        let c = circle(&Image::new(40, 20, 0xFF16_C45F), 10);
+        assert_eq!((c.w, c.h), (10, 10));
+        assert_eq!(c.px[0] >> 24, 0, "corner transparent");
+        assert_eq!(c.px[5 * 10 + 5], 0xFF16_C45F, "centre opaque");
+    }
 
     #[test]
     fn parallelogram_leans_right() {

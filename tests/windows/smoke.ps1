@@ -20,13 +20,20 @@
    5b. more than 8 profiles (10), debug mode on through debug.config: the
       debug console opens with the game and shows its requests
    5c. a 1024 x 768 screen: the launcher fits
+   5d. auto-update against a local fake manifest (http://127.0.0.1:8765/latest.json):
+      at start "up to date"; then a newer test build (-UpdateSetup, same
+      package + update-test-build.txt): dialog, a dead first mirror falls back
+      to the second, a wrong SHA-256 is refused, the right one installs
+      silently into the same folder, the launcher comes back, profiles /
+      saves / debug.config are kept
    6. uninstall through the registered QuietUninstallString
   Screenshots: <Out>/v<Version>-*.png; results: <Out>/results.txt (PASS/FAIL lines).
 #>
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Out,
-  [string] $Version = "0.2.2"
+  [string] $Version = "0.2.2",
+  [string] $UpdateSetup = ""
 )
 $ErrorActionPreference = "Continue"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -133,6 +140,25 @@ $env:FRUITCRAFT_DEBUG = "1"
 # hold the intro title long enough for a screenshot
 $env:FRUITCRAFT_INTRO_HOLD_MS = "6000"
 
+# auto-update: a local manifest server (the launcher must not see the real site here)
+$updDir = "C:\fc-update"
+New-Item -ItemType Directory -Force $updDir | Out-Null
+$updPort = 8765
+$env:FRUITCRAFT_UPDATE_URL = "http://127.0.0.1:$updPort/latest.json"
+function Write-Manifest($ver, $setupFile, $sha, $size, $primary, $fallback) {
+  $m = [ordered]@{
+    version = $ver; channel = "test"; published_at = "2026-12-24T00:00:00Z"
+    notes_fa = "بیلد آزمایشی به‌روزرسانی خودکار`nنصب بی‌صدا در همان پوشه`nپروفایل‌ها و ذخیره‌ها می‌مانند"
+    windows = [ordered]@{ setup_url = $primary; setup_fallback_url = $fallback; sha256 = $sha; size = $size }
+  }
+  [IO.File]::WriteAllText("$updDir\latest.json", ($m | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding $false))
+  Note "manifest: version $ver, setup $primary | $fallback, sha256 $sha, $size bytes"
+}
+Write-Manifest $Version "" ("0" * 64) 1 "https://127.0.0.1/none.exe" ""
+$httpd = Start-Process -FilePath "python" -ArgumentList "-m", "http.server", "$updPort", "--bind", "127.0.0.1", "--directory", $updDir -WindowStyle Hidden -PassThru
+Start-Sleep 2
+try { $probe = Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$updPort/latest.json" -TimeoutSec 10; Note "manifest server up ($($probe.StatusCode))" } catch { Note "manifest server: $_" }
+
 # crashes must not wait on a Windows Error Reporting dialog
 New-Item -Path "HKCU:\Software\Microsoft\Windows\Windows Error Reporting" -Force | Out-Null
 Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\Windows Error Reporting" -Name DontShowUI -Value 1 -Type DWord
@@ -232,6 +258,10 @@ if ($launcher) {
   $cfg = Get-Content "$installDir\debug.config" -Raw -Encoding utf8
   Check ($cfg -match "(?m)^enabled = 0") "debug.config: debug mode off by default"
   Start-Sleep 7   # the intro ends (0.45 s + 6 s hold + 0.9 s)
+  $ll = Get-Content "$installDir\fruitcraft.log" -Encoding utf8 -ErrorAction SilentlyContinue
+  $upLine = $ll | Select-String -SimpleMatch "update: up to date" | Select-Object -Last 1
+  Note "launcher update check: $(($ll | Select-String -SimpleMatch 'update:' | Select-Object -Last 3) -join ' / ')"
+  Check ($null -ne $upLine) "auto-update: checked the manifest at start (same version: up to date, no dialog)"
   Front $launcher
   Shot "launcher-1-home"
   Keys $launcher "^{TAB}"
@@ -347,6 +377,14 @@ if ($snap1 -and (Test-Path $snap1)) {
     $j.player.name, $j.player.name_is_temporary, $j.player.level, $j.player.xp, $j.player.gold, [bool]$j.restore_key,
     $j.achievements.unlocked, $j.achievements.total, $j.cards_total, @($j.cards).Count, @($j.heroes).Count, $j.synced_at_text)
   Check $true "profile 1: the game's own data was captured (profile-snapshot.json)"
+  Note ("profile 1 avatar: player.avatar_id={0} avatar.id={1} avatar.image='{2}' source='{3}'" -f $j.player.avatar_id, $j.avatar.id, $j.avatar.image, $j.avatar.source)
+  $eng = Get-Content (Join-Path $installDir "fruitcraft-engine.log") -Encoding utf8 -ErrorAction SilentlyContinue
+  ($eng | Select-String -Pattern "avatar_id|avatar=" | Select-Object -First 4) | ForEach-Object { Note "engine log: $_" }
+  Check ($null -ne $j.avatar.image -and "$($j.avatar.image)" -like "*Avatars/Avatar*.png") "profile 1: avatar from the game (mainPlayer.avatar, player/load avatar_id): $($j.avatar.image)"
+  $avFile = Join-Path "$installDir\data" ("$($j.avatar.image)" -replace "/", "\")
+  $avHi = $avFile -replace "\.png$", "@2x.png"
+  Check ((Test-Path $avFile) -or (Test-Path $avHi)) "profile 1: the avatar picture is the game's own asset (data\$($j.avatar.image))"
+  if (Test-Path $avHi) { Copy-Item $avHi (Join-Path $Out "avatar-profile1.png") } elseif (Test-Path $avFile) { Copy-Item $avFile (Join-Path $Out "avatar-profile1.png") }
 } else {
   Check $false "profile 1: profile-snapshot.json written by the bootstrap"
 }
@@ -354,6 +392,10 @@ if ($launcher -and -not $launcher.HasExited) {
   Front $launcher
   Keys $launcher "^{TAB}"
   Shot "launcher-6-account-card-heroes"
+  $ll = Get-Content "$installDir\fruitcraft.log" -Encoding utf8 -ErrorAction SilentlyContinue
+  $avLine = $ll | Select-String -Pattern "avatar: profile 1 " | Select-Object -Last 1
+  Note "launcher avatar line: $avLine"
+  Check ($null -ne $avLine -and "$avLine" -match "game asset found") "launcher shows the game's avatar as profile 1's picture (sidebar, account card)"
   Keys $launcher "2"
   Shot "launcher-7-account-cards"
   Keys $launcher "3"
@@ -437,6 +479,89 @@ try {
 Get-ChildItem $settingsDir -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "{0,8} {1}" -f $_.Length, $_.FullName } |
   Set-Content (Join-Path $Out "launcher-settings-files.txt")
 Copy-Item "$installDir\*.log" $Out -ErrorAction SilentlyContinue
+
+# ------------------------------------------------------------------ 5d. auto-update
+$script:logMark = 0
+function Launcher-Log() {
+  # only the lines written since the last Mark-Log (the log is append-only)
+  $all = @(Get-Content "$installDir\fruitcraft.log" -Encoding utf8 -ErrorAction SilentlyContinue)
+  if ($all.Count -lt $script:logMark) { $script:logMark = 0 }
+  return $all | Select-Object -Skip $script:logMark
+}
+function Mark-Log() { $script:logMark = @(Get-Content "$installDir\fruitcraft.log" -Encoding utf8 -ErrorAction SilentlyContinue).Count }
+if ($UpdateSetup -and (Test-Path $UpdateSetup) -and (Test-Path "$installDir\Fruitcraft.exe")) {
+  Get-Process Fruitcraft -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 2
+  $tname = Split-Path $UpdateSetup -Leaf
+  Copy-Item $UpdateSetup "$updDir\$tname"
+  $tsize = (Get-Item "$updDir\$tname").Length
+  $tsha = (Get-FileHash "$updDir\$tname" -Algorithm SHA256).Hash.ToLower()
+  $dead = "http://127.0.0.1:1/$tname"            # nothing listens: the first mirror fails
+  $good = "http://127.0.0.1:$updPort/$tname"
+  $profilesBefore = @(Get-ChildItem "$env:APPDATA\Fruitcraft\profiles" -Directory | Where-Object { Test-Path "$($_.FullName)\profile.txt" }).Count
+  $cfgBefore = Get-Content "$installDir\debug.config" -Raw -Encoding utf8
+  Check (-not (Test-Path "$installDir\update-test-build.txt")) "update: the installed build is the release build (no test marker yet)"
+
+  # a) wrong SHA-256: downloaded, refused, nothing installed
+  Write-Manifest "0.2.99" $tname ("ab" * 32) $tsize $good $good
+  Mark-Log
+  $lu = Start-Process -FilePath "$installDir\Fruitcraft.exe" -ArgumentList "--no-intro" -PassThru
+  [void](Wait-Until 20 { (Main-Window $lu.Id) -ne [IntPtr]::Zero })
+  $dlg = Wait-Until 20 { (Launcher-Log | Select-String -SimpleMatch "update: dialog shown") }
+  Check $dlg "update: a newer version in the manifest opens the update dialog"
+  Front $lu
+  Shot "update-1-dialog"
+  Keys $lu "{ENTER}"
+  $mis = Wait-Until 120 { (Launcher-Log | Select-String -SimpleMatch "SHA-256 mismatch") }
+  Start-Sleep 2
+  Front $lu
+  Shot "update-2-sha256-refused"
+  Check ($mis -and -not $lu.HasExited) "update: a file with the wrong SHA-256 is refused (launcher stays, nothing runs)"
+  Check (-not (Test-Path "$installDir\update-test-build.txt")) "update: nothing installed after the refused download"
+  Keys $lu "{ESC}"
+  Stop-Process -Id $lu.Id -Force -ErrorAction SilentlyContinue
+  Start-Sleep 2
+
+  # b) the right file, first mirror dead -> second mirror, silent setup, relaunch
+  Write-Manifest "0.2.99" $tname $tsha $tsize $dead $good
+  Remove-Item "$env:TEMP\FruitcraftUpdate\setup.log" -ErrorAction SilentlyContinue
+  Mark-Log
+  $lu = Start-Process -FilePath "$installDir\Fruitcraft.exe" -ArgumentList "--no-intro" -PassThru
+  [void](Wait-Until 20 { (Main-Window $lu.Id) -ne [IntPtr]::Zero })
+  [void](Wait-Until 20 { (Launcher-Log | Select-String -SimpleMatch "update: dialog shown") })
+  Front $lu
+  Keys $lu "{ENTER}"
+  Start-Sleep -Milliseconds 700
+  Shot "update-3-downloading"
+  $closed = Wait-Until 180 { $lu.HasExited }
+  # the relaunched launcher must not offer the same test build again
+  Write-Manifest $Version $tname $tsha $tsize $good ""
+  Check $closed "update: verified download, setup started, the launcher closed itself"
+  $back = Wait-Until 300 { Get-Process Fruitcraft -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $lu.Id -and $_.MainWindowHandle -ne 0 } }
+  Start-Sleep 10   # the relaunched launcher plays its intro
+  $nl = Get-Process Fruitcraft -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($nl) { Front $nl }
+  Shot "update-4-relaunched"
+  $slog = Get-Content "$env:TEMP\FruitcraftUpdate\setup.log" -ErrorAction SilentlyContinue
+  $slog | ForEach-Object { Note "setup.log: $_" }
+  (Launcher-Log | Select-String -SimpleMatch "update:" | Select-Object -Last 12) | ForEach-Object { Note "launcher: $_" }
+  Check ($null -ne $back) "update: the setup reinstalled silently and started the launcher again"
+  Check (Test-Path "$installDir\update-test-build.txt") "update: the newer test build is installed in the same folder"
+  Check ((Launcher-Log | Select-String -SimpleMatch "(mirror 2)") -ne $null) "update: the dead first mirror fell back to the second URL"
+  Check ((Launcher-Log | Select-String -SimpleMatch "verified (sha256 $tsha") -ne $null) "update: SHA-256 verified before running the setup"
+  $cfgAfter = Get-Content "$installDir\debug.config" -Raw -Encoding utf8
+  Check ($cfgAfter -eq $cfgBefore) "update: debug.config kept (the player's own settings)"
+  $profilesAfter = @(Get-ChildItem "$env:APPDATA\Fruitcraft\profiles" -Directory | Where-Object { Test-Path "$($_.FullName)\profile.txt" }).Count
+  Check ($profilesAfter -eq $profilesBefore) "update: profiles kept ($profilesBefore -> $profilesAfter)"
+  if ($folder1) { Check (Test-Path "$folder1\settings.txt") "update: profile 1's game save kept" }
+  Check (Test-Path $key) "update: still registered in Installed apps"
+  Get-Process Fruitcraft -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep 2
+  Copy-Item "$installDir\fruitcraft.log" (Join-Path $Out "fruitcraft-after-update.log") -ErrorAction SilentlyContinue
+} else {
+  Check $false "update: test build / installed launcher missing (-UpdateSetup '$UpdateSetup')"
+}
+if ($httpd -and -not $httpd.HasExited) { Stop-Process -Id $httpd.Id -Force -ErrorAction SilentlyContinue }
 
 # ------------------------------------------------------------------ 6. uninstall
 $entry = Get-ItemProperty $key -ErrorAction SilentlyContinue

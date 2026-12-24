@@ -112,6 +112,13 @@ pub enum Hit {
     Verbose(u8),
     OpenConsole,
     EditDebugConfig,
+    /// Settings: check for updates at start (switch row).
+    AutoUpdate,
+    /// Info: check for updates now.
+    CheckUpdate,
+    /// Update dialog buttons.
+    UpdateNow,
+    UpdateLater,
 }
 
 /// What the window shows (decides what is clickable where).
@@ -123,6 +130,8 @@ pub struct View {
     pub profiles: usize,
     /// Sidebar scroll offset in pixels.
     pub scroll: i32,
+    /// The update dialog is open (only its buttons are clickable).
+    pub dialog: bool,
 }
 
 // ------------------------------------------------------------------ chrome
@@ -395,6 +404,9 @@ pub fn segment(row: Rect, i: usize, n: usize) -> Rect {
 
 pub const ABOUT: Rect = Rect::new(PAD + 190, TITLE_H + 384, MAIN_W - 2 * PAD - 190, 38);
 pub const OPEN_LOGS: Rect = Rect::new(PAD, TITLE_H + 384, 170, 38);
+/// "Check for updates at start" row (switch at its left end).
+pub const AUTO_UPDATE: Rect = Rect::new(PAD, TITLE_H + 430, MAIN_W - 2 * PAD, 58);
+pub const AUTO_UPDATE_SWITCH: Rect = Rect::new(PAD + 18, TITLE_H + 430 + 15, 58, 28);
 
 // debug page
 pub const DBG_MASTER: Rect = Rect::new(PAD, TITLE_H + 66, MAIN_W - 2 * PAD, 62);
@@ -455,6 +467,38 @@ pub fn info_note(card: Rect) -> Rect {
 }
 
 pub const INFO_VERSIONS: Rect = Rect::new(PAD, TITLE_H + 234, MAIN_W - 2 * PAD, 250);
+/// "Check for updates" in the version card's header (left end).
+pub const CHECK_UPDATE: Rect = Rect::new(PAD + 20, TITLE_H + 234 + 8, 200, 32);
+/// Update state next to it.
+pub const CHECK_UPDATE_NOTE: Rect = Rect::new(PAD + 20 + 200 + 14, TITLE_H + 234 + 12, 250, 24);
+
+// ------------------------------------------------------------------ update dialog
+
+pub const UPD_DLG: Rect = Rect::new(PAD + 30, TITLE_H + 36, MAIN_W - 2 * PAD - 60, 404);
+pub const UPD_TAG: Rect = Rect::new(UPD_DLG.x + UPD_DLG.w - 22 - 132, UPD_DLG.y + 20, 132, 26);
+pub const UPD_TITLE: Rect = Rect::new(UPD_DLG.x + 22, UPD_DLG.y + 54, UPD_DLG.w - 44, 40);
+pub const UPD_SUB: Rect = Rect::new(UPD_DLG.x + 22, UPD_DLG.y + 94, UPD_DLG.w - 44, 22);
+pub const UPD_NOTES: Rect = Rect::new(UPD_DLG.x + 22, UPD_DLG.y + 124, UPD_DLG.w - 44, 150);
+pub const UPD_BAR: Rect = Rect::new(UPD_DLG.x + 22, UPD_DLG.y + 288, UPD_DLG.w - 44, 10);
+pub const UPD_STATUS: Rect = Rect::new(UPD_DLG.x + 22, UPD_DLG.y + 302, UPD_DLG.w - 44, 40);
+pub const UPD_NOW: Rect = Rect::new(UPD_DLG.x + UPD_DLG.w - 22 - 200, UPD_DLG.y + 346, 200, 44);
+pub const UPD_LATER: Rect = Rect::new(
+    UPD_DLG.x + UPD_DLG.w - 22 - 200 - 14 - 150,
+    UPD_DLG.y + 346,
+    150,
+    44,
+);
+
+/// Line `i` of the notes box.
+pub fn upd_note_line(i: usize) -> Rect {
+    Rect::new(
+        UPD_NOTES.x + 16,
+        UPD_NOTES.y + 34 + i as i32 * 22,
+        UPD_NOTES.w - 32,
+        22,
+    )
+}
+pub const UPD_NOTE_LINES: usize = 5;
 
 /// Line `i` of the version card.
 pub fn info_line(i: usize) -> Rect {
@@ -474,12 +518,13 @@ pub const WINDOWS: [WindowMode; 2] = [WindowMode::Fullscreen, WindowMode::Window
 /// Everything clickable in a view, with its rectangle (rows scrolled out of
 /// the list are not clickable).
 pub fn hits(v: &View) -> Vec<(Hit, Rect)> {
-    let mut out = vec![
-        (Hit::Close, CLOSE),
-        (Hit::Minimize, MINIMIZE),
-        (Hit::Play, PLAY),
-        (Hit::NewProfile, NEW_PROFILE),
-    ];
+    let mut out = vec![(Hit::Close, CLOSE), (Hit::Minimize, MINIMIZE)];
+    if v.dialog {
+        out.push((Hit::UpdateNow, UPD_NOW));
+        out.push((Hit::UpdateLater, UPD_LATER));
+        return out;
+    }
+    out.extend([(Hit::Play, PLAY), (Hit::NewProfile, NEW_PROFILE)]);
     for t in Tab::ALL {
         out.push((Hit::Tab(t), tab(t)));
     }
@@ -494,7 +539,8 @@ pub fn hits(v: &View) -> Vec<(Hit, Rect)> {
         out.push((Hit::Profile(i), Rect::new(r.x, top, r.w, bottom - top)));
     }
     match v.tab {
-        Tab::Home | Tab::Info => {}
+        Tab::Home => {}
+        Tab::Info => out.push((Hit::CheckUpdate, CHECK_UPDATE)),
         Tab::Account => {
             out.push((Hit::CopyCode, COPY_CODE));
             for s in AccSub::ALL {
@@ -534,6 +580,7 @@ pub fn hits(v: &View) -> Vec<(Hit, Rect)> {
                         ));
                     }
                     out.push((Hit::OpenLogs, OPEN_LOGS));
+                    out.push((Hit::AutoUpdate, AUTO_UPDATE));
                 }
                 SetSub::Debug => {
                     out.push((Hit::DebugMaster, DBG_MASTER));
@@ -579,13 +626,16 @@ mod tests {
             for acc in AccSub::ALL {
                 for set in SetSub::ALL {
                     for (profiles, scroll) in [(1, 0), (40, 0), (40, max_scroll(40))] {
-                        v.push(View {
-                            tab,
-                            acc,
-                            set,
-                            profiles,
-                            scroll,
-                        });
+                        for dialog in [false, true] {
+                            v.push(View {
+                                tab,
+                                acc,
+                                set,
+                                profiles,
+                                scroll,
+                                dialog,
+                            });
+                        }
                     }
                 }
             }
@@ -619,6 +669,10 @@ mod tests {
             INFO_VERSIONS,
             info_line(5),
             CARD_FOLDER,
+            AUTO_UPDATE,
+            UPD_DLG,
+            UPD_NOW,
+            upd_note_line(UPD_NOTE_LINES - 1),
         ] {
             assert!(r.bottom() <= BOTTOM_Y, "{r:?} runs into the bottom bar");
             assert!(
@@ -629,6 +683,12 @@ mod tests {
         assert!(LIST.bottom() < NEW_PROFILE.y);
         // the footnote sits in the last 34 px of the card
         assert!(info_line(5).bottom() <= INFO_VERSIONS.bottom() - 34);
+        // the update dialog: notes inside their box, buttons inside the dialog
+        assert!(upd_note_line(UPD_NOTE_LINES - 1).bottom() <= UPD_NOTES.bottom());
+        assert!(UPD_NOW.bottom() <= UPD_DLG.bottom() && UPD_LATER.x > UPD_DLG.x);
+        assert!(UPD_STATUS.bottom() <= UPD_NOW.y);
+        assert!(ABOUT.bottom() <= AUTO_UPDATE.y && OPEN_LOGS.bottom() <= AUTO_UPDATE.y);
+        assert!(CHECK_UPDATE.bottom() <= info_line(0).y);
     }
 
     #[test]
@@ -654,6 +714,7 @@ mod tests {
             set: SetSub::General,
             profiles: n,
             scroll: 0,
+            dialog: false,
         };
         // the last row is not clickable before scrolling there
         let last = profile_row(n - 1, 0);
@@ -680,6 +741,7 @@ mod tests {
             set: SetSub::General,
             profiles: 1,
             scroll: 0,
+            dialog: false,
         };
         assert_eq!(hit_test(PLAY.x + 1, PLAY.y + 1, &v), Some(Hit::Play));
         let s = segment(setting_row(0), 2, 3);
@@ -699,6 +761,12 @@ mod tests {
         let c = debug_cell(4);
         assert_eq!(hit_test(c.x + 3, c.y + 3, &dbg), Some(Hit::DebugToggle(4)));
         assert!(is_caption(400, 10));
+        let dlg = View { dialog: true, ..v };
+        assert_eq!(hit_test(PLAY.x + 1, PLAY.y + 1, &dlg), None);
+        assert_eq!(
+            hit_test(UPD_NOW.x + 3, UPD_NOW.y + 3, &dlg),
+            Some(Hit::UpdateNow)
+        );
         assert_eq!(Tab::Info.next(), Tab::Home);
     }
 

@@ -659,6 +659,16 @@ local function write_snapshot(reason)
   local all = package.loaded["Data.BaseAchievements"]
   if type(all) == "table" then for _, a in pairs(all) do if type(a) == "table" then total = total + 1 end end end
 
+  -- the avatar the player picked: player/load "avatar_id" -> Models.Player sets
+  -- mainPlayer.avatar = Data.Avatars.getAvatarByID(avatar_id), a Models.Avatar
+  -- {id, image = Constants.Path_Assets .. "Avatars/Avatar<id>.png", name}
+  local av = field(p, "avatar")
+  local avatar_id = tonumber(field(av, "id"))
+  local avatar_image = plain(field(av, "image"))
+  if type(avatar_image) ~= "string" and avatar_id then
+    avatar_image = "Assets-SD/Avatars/Avatar" .. string.format("%d", avatar_id == 0 and 1 or avatar_id) .. ".png"
+  end
+
   local tribe = field(p, "tribe")
   local restore = plain(field(p, "restoreKey"))
   local settings = field(p, "settings")
@@ -681,7 +691,12 @@ local function write_snapshot(reason)
       league_rank = tonumber(field(p, "leagueRank")), league_id = tonumber(field(p, "leagueId")),
       won_battles = tonumber(field(p, "wonBattleNum")), lost_battles = tonumber(field(p, "lostBattleNum")),
       tribe = plain(field(tribe, "name")),
+      avatar_id = avatar_id,
     },
+    avatar = (avatar_id or avatar_image) and {
+      id = avatar_id, image = avatar_image, name = plain(field(av, "name")),
+      source = "mainPlayer.avatar (player/load avatar_id)",
+    } or nil,
     restore_key = restore,
     achievements = { unlocked = unlocked, total = total },
     cards_total = card_total,
@@ -689,7 +704,8 @@ local function write_snapshot(reason)
     heroes = heroes,
     catalog = { cards = next(base) ~= nil, fruits = next(fruits) ~= nil },
   }
-  local without_time = json_encode({ snap.player, snap.cards, snap.heroes, snap.achievements, restore })
+  local without_time = json_encode({ snap.player, snap.cards, snap.heroes, snap.achievements, restore,
+    snap.avatar })
   if without_time == last_snapshot then
     if reason ~= "periodic" then fclog("snapshot", tostring(reason) .. ": unchanged") end
     return true
@@ -704,9 +720,9 @@ local function write_snapshot(reason)
   local ok = os.rename(path .. ".tmp", path)
   if ok then
     last_snapshot = without_time
-    fclog("snapshot", string.format("%s: name=%s level=%s cards=%d (%d kinds) heroes=%d achievements=%d/%d",
-      tostring(reason), tostring(snap.player.name), tostring(snap.player.level), card_total, #list, #heroes,
-      unlocked, total))
+    fclog("snapshot", string.format("%s: name=%s level=%s avatar=%s (%s) cards=%d (%d kinds) heroes=%d achievements=%d/%d",
+      tostring(reason), tostring(snap.player.name), tostring(snap.player.level), tostring(avatar_id),
+      tostring(avatar_image), card_total, #list, #heroes, unlocked, total))
     dlog("INFO", "profile snapshot written (" .. tostring(reason) .. ")")
   end
   return ok
@@ -804,7 +820,10 @@ if type(network) == "table" and type(network.request) == "function" then
             end
             if okd and type(data) == "table" then
               fclog("schema", "player/load: " .. key_list(data))
-              if type(data.data) == "table" then fclog("schema", "player/load data: " .. key_list(data.data)) end
+              if type(data.data) == "table" then
+                fclog("schema", "player/load data: " .. key_list(data.data))
+                fclog("schema", "player/load data.avatar_id = " .. tostring(data.data.avatar_id))
+              end
             else
               fclog("schema", "player/load answer is not plain JSON (" .. #tostring(event.response) .. " bytes)")
             end

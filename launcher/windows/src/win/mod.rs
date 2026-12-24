@@ -4,6 +4,7 @@ mod console;
 mod engine;
 mod gdi;
 mod glprobe;
+mod http;
 mod probe;
 mod shell;
 mod sys;

@@ -22,6 +22,7 @@ use super::console;
 use super::engine::{self, LaunchSpec, Outcome};
 use super::gdi::{self, Canvas, DT_CENTER, DT_LEFT, DT_RIGHT};
 use super::glprobe;
+use super::http;
 use super::probe;
 use super::shell;
 use super::sys;
@@ -35,10 +36,13 @@ use crate::paths::Install;
 use crate::server::{self, Resolution, Server, ServerChoice};
 use crate::settings::{self, Settings, WindowMode, WINDOW_SCALES};
 use crate::snapshot::{self, Snapshot};
+use crate::update::{self, Manifest};
 use crate::{logf, strings};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
@@ -69,6 +73,9 @@ const CLASS_NAME: &str = "FruitcraftPcLauncher";
 const WM_PROBE_DONE: u32 = WM_APP + 1;
 const WM_GAME_ENDED: u32 = WM_APP + 2;
 const WM_KEY_ACTION: u32 = WM_APP + 3;
+const WM_UPDATE_CHECKED: u32 = WM_APP + 4;
+const WM_UPDATE_PROGRESS: u32 = WM_APP + 5;
+const WM_UPDATE_DONE: u32 = WM_APP + 6;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const EM_LIMITTEXT: u32 = 0x00C5;
 const ES_RIGHT: u32 = 0x0002;
@@ -135,6 +142,34 @@ struct Probed {
     software_gl: bool,
 }
 
+/// Where the auto-update is.
+#[derive(Clone, Debug, PartialEq)]
+enum UpdState {
+    None,
+    Checking,
+    /// A newer version is in `upd_manifest`.
+    Available,
+    Downloading {
+        done: u64,
+        total: u64,
+        mirror: usize,
+    },
+    /// Verified; the setup is starting.
+    Installing,
+    Failed(String),
+}
+
+struct UpdChecked {
+    manual: bool,
+    result: Result<Manifest, String>,
+}
+
+struct UpdProgress {
+    done: u64,
+    total: u64,
+    mirror: usize,
+}
+
 /// Work done after the state borrow is released.
 enum Deferred {
     Alert(alert::Kind, String),
@@ -142,6 +177,8 @@ enum Deferred {
     ConfirmDelete(usize, String),
     Backup(usize, String, PathBuf),
     Restore,
+    /// Start the verified setup silently (update) and close the launcher.
+    RunSetup(PathBuf, PathBuf),
     Close,
 }
 
@@ -298,6 +335,21 @@ struct Ui {
     /// name (not Play) and the box gets the focus back when the window is
     /// activated again.
     naming: bool,
+    upd: UpdState,
+    upd_manifest: Option<Manifest>,
+    /// The update dialog is open.
+    upd_dialog: bool,
+    /// The dialog was shown once for the current manifest.
+    upd_shown: bool,
+    upd_cancel: Arc<AtomicBool>,
+    /// Last result of a check (info tab).
+    upd_note: String,
+    /// The game's avatar picture of each profile (relative to data\), by list position.
+    avatars: Vec<Option<String>>,
+    /// Circle-cut avatar pictures by (path, diameter).
+    avatar_cache: HashMap<(String, i32), Option<Image>>,
+    /// Last avatar logged per profile id (logged when it changes).
+    avatar_logged: HashMap<usize, Option<String>>,
 }
 
 thread_local! {
@@ -415,6 +467,15 @@ pub fn run(mut ctx: Context) -> i32 {
             debug_path,
             intro,
             naming: false,
+            upd: UpdState::None,
+            upd_manifest: None,
+            upd_dialog: false,
+            upd_shown: false,
+            upd_cancel: Arc::new(AtomicBool::new(false)),
+            upd_note: String::new(),
+            avatars: Vec::new(),
+            avatar_cache: HashMap::new(),
+            avatar_logged: HashMap::new(),
         })
     });
     with_ui(|ui| {
@@ -440,6 +501,13 @@ pub fn run(mut ctx: Context) -> i32 {
         }
     }
     logf!("launcher window shown");
+    with_ui(|ui| {
+        if ui.ctx.settings.auto_update {
+            ui.check_update(false);
+        } else {
+            logf!("update: automatic check off (settings)");
+        }
+    });
     message_loop(hwnd, edit);
     console::close();
     UI.with(|cell| {
@@ -784,6 +852,56 @@ impl Ui {
             set: self.set,
             profiles: self.ctx.settings.profiles.len(),
             scroll: self.scroll,
+            dialog: self.upd_dialog,
+        }
+    }
+
+    /// The game's avatar picture of a profile (by id), when known.
+    fn avatar_rel(&self, id: usize) -> Option<String> {
+        let i = self.ctx.settings.index_of(id)?;
+        self.avatars.get(i).cloned().flatten()
+    }
+
+    /// The avatar picture cut to a circle of diameter `d` (cached).
+    fn avatar_img(&mut self, rel: &str, d: i32) -> Option<Image> {
+        let key = (rel.to_string(), d);
+        if !self.avatar_cache.contains_key(&key) {
+            let base = self.ctx.install.data_dir.join(rel.replace('/', "\\"));
+            let hi = base.with_file_name(format!(
+                "{}@2x.png",
+                base.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+            ));
+            let img = [hi, base]
+                .iter()
+                .find(|p| p.is_file())
+                .and_then(|p| art::load_png(p).ok())
+                .map(|i| art::circle(&i, d));
+            self.avatar_cache.insert(key.clone(), img);
+        }
+        self.avatar_cache.get(&key).cloned().flatten()
+    }
+
+    /// Was the avatar of this size drawn (so no letter goes on top)?
+    fn has_avatar(&self, rel: Option<&String>, d: i32) -> bool {
+        rel.is_some_and(|r| {
+            self.avatar_cache
+                .get(&(r.clone(), d))
+                .is_some_and(|o| o.is_some())
+        })
+    }
+
+    /// Is this an installed copy (setup + uninstaller) rather than the portable zip?
+    fn installed(&self) -> bool {
+        let d = &self.ctx.install.exe_dir;
+        d.join("install-manifest.txt").is_file() && d.join("uninstall.exe").is_file()
+    }
+
+    fn update_asset(&self) -> Option<update::Asset> {
+        let m = self.upd_manifest.as_ref()?;
+        if self.installed() {
+            m.setup.clone()
+        } else {
+            m.windows_zip.clone()
         }
     }
 
@@ -962,15 +1080,112 @@ impl Ui {
         }
         let selected = self.ctx.settings.selected;
         let av = layout::SUMMARY_AVATAR;
+        let pic = self
+            .avatar_rel(selected)
+            .and_then(|r| self.avatar_img(&r, av.w));
         let f = &mut self.frame;
-        art::fill_round_rect(f, av, av.w / 2, avatar_color(selected), 255);
+        match &pic {
+            Some(img) => {
+                art::fill_round_rect(f, av, av.w / 2, 0x1A2038, 255);
+                art::draw_over(f, img, av.x, av.y);
+            }
+            None => art::fill_round_rect(f, av, av.w / 2, avatar_color(selected), 255),
+        }
         art::stroke_round_rect(f, av, av.w / 2, 2, 0xFFFFFF, 60);
+        if self.upd_dialog {
+            self.compose_update();
+        }
+    }
+
+    fn compose_update(&mut self) {
+        let d = layout::UPD_DLG;
+        let permille = match &self.upd {
+            UpdState::Downloading { done, total, .. } => {
+                (done.saturating_mul(1000) / (*total).max(1)).min(1000) as i32
+            }
+            UpdState::Installing => 1000,
+            _ => 0,
+        };
+        let working = matches!(
+            self.upd,
+            UpdState::Downloading { .. } | UpdState::Installing | UpdState::Checking
+        );
+        {
+            let f = &mut self.frame;
+            art::fill_rect(
+                f,
+                Rect::new(
+                    0,
+                    layout::TITLE_H,
+                    MAIN_W,
+                    layout::BOTTOM_Y - layout::TITLE_H,
+                ),
+                0x04050B,
+                185,
+            );
+            art::shadow(f, d, 14, 120);
+            art::fill_round_rect(f, d, 14, CARD, 255);
+            art::stroke_round_rect(f, d, 14, 1, BORDER, 255);
+            art::fill_parallelogram(f, Rect::new(d.right() - 190, d.y, 150, 4), 4, GREEN, 255);
+            if let Some(m) = &self.art.play_mark {
+                art::draw_over(f, m, d.x + 22, d.y + 18);
+            }
+            art::fill_parallelogram(f, layout::UPD_TAG, SKEW, GREEN, 255);
+            let n = layout::UPD_NOTES;
+            art::fill_round_rect(f, n, 10, 0x0A0D1C, 255);
+            art::stroke_round_rect(f, n, 10, 1, 0x1C2340, 255);
+            let bar = layout::UPD_BAR;
+            art::fill_round_rect(f, bar, bar.h / 2, 0x1F2642, 255);
+            if permille > 0 {
+                let w = (bar.w * permille / 1000).max(bar.h);
+                art::fill_round_rect_v(
+                    f,
+                    Rect::new(bar.right() - w, bar.y, w, bar.h),
+                    bar.h / 2,
+                    GREEN_TOP,
+                    GREEN_BOTTOM,
+                    255,
+                );
+            }
+        }
+        if working {
+            art::fill_parallelogram(&mut self.frame, layout::UPD_NOW, SKEW, 0x222944, 255);
+        } else {
+            self.button(layout::UPD_NOW, Hit::UpdateNow, true);
+        }
+        let later_off = matches!(self.upd, UpdState::Installing);
+        if later_off {
+            art::fill_parallelogram(&mut self.frame, layout::UPD_LATER, SKEW, 0x161B33, 255);
+        } else {
+            self.button(layout::UPD_LATER, Hit::UpdateLater, false);
+        }
     }
 
     fn compose_sidebar(&mut self, busy: bool) {
         let selected = self.ctx.settings.selected;
         let list = layout::LIST;
         let mut rows = Image::new(list.w, list.h, 0xFF00_0000 | SIDEBAR_BG);
+        let visible: Vec<(usize, usize)> = self
+            .ctx
+            .settings
+            .profiles
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                let row = layout::profile_row(*i, self.scroll);
+                row.bottom() > list.y && row.y < list.bottom()
+            })
+            .map(|(i, p)| (i, p.id))
+            .collect();
+        let row_d = layout::row_avatar(layout::profile_row(0, 0)).w;
+        let mut pics: HashMap<usize, Image> = HashMap::new();
+        for (i, _) in &visible {
+            if let Some(rel) = self.avatars.get(*i).cloned().flatten() {
+                if let Some(img) = self.avatar_img(&rel, row_d) {
+                    pics.insert(*i, img);
+                }
+            }
+        }
         for (i, p) in self.ctx.settings.profiles.iter().enumerate() {
             let row = layout::profile_row(i, self.scroll);
             if row.bottom() <= list.y || row.y >= list.bottom() {
@@ -992,13 +1207,22 @@ impl Ui {
                 art::fill_round_rect(&mut rows, local, 8, 0x141A30, 255);
             }
             let av = layout::row_avatar(local);
-            art::fill_round_rect(
-                &mut rows,
-                av,
-                av.w / 2,
-                avatar_color(p.id),
-                if on { 255 } else { 190 },
-            );
+            match pics.get(&i) {
+                Some(img) => {
+                    art::fill_round_rect(&mut rows, av, av.w / 2, 0x1A2038, 255);
+                    art::draw_over_alpha(&mut rows, img, av.x, av.y, if on { 255 } else { 205 });
+                    if on {
+                        art::stroke_round_rect(&mut rows, av, av.w / 2, 2, GREEN, 230);
+                    }
+                }
+                None => art::fill_round_rect(
+                    &mut rows,
+                    av,
+                    av.w / 2,
+                    avatar_color(p.id),
+                    if on { 255 } else { 190 },
+                ),
+            }
         }
         let f = &mut self.frame;
         art::fill_rect(f, layout::SIDEBAR, SIDEBAR_BG, 255);
@@ -1063,19 +1287,28 @@ impl Ui {
 
     fn compose_account(&mut self) {
         let c = layout::ACC_CARD;
+        let av = layout::ACC_AVATAR;
+        let pic = self
+            .avatar_rel(self.ctx.settings.selected)
+            .and_then(|r| self.avatar_img(&r, av.w));
         {
             let f = &mut self.frame;
             art::fill_round_rect(f, c, 12, CARD, 240);
             art::stroke_round_rect(f, c, 12, 1, BORDER, 255);
             art::fill_parallelogram(f, Rect::new(c.right() - 160, c.y, 120, 3), 3, GREEN, 255);
-            let av = layout::ACC_AVATAR;
-            art::fill_round_rect(
-                f,
-                av,
-                av.w / 2,
-                avatar_color(self.ctx.settings.selected),
-                255,
-            );
+            match &pic {
+                Some(img) => {
+                    art::fill_round_rect(f, av, av.w / 2, 0x1A2038, 255);
+                    art::draw_over(f, img, av.x, av.y);
+                }
+                None => art::fill_round_rect(
+                    f,
+                    av,
+                    av.w / 2,
+                    avatar_color(self.ctx.settings.selected),
+                    255,
+                ),
+            }
             art::stroke_round_rect(f, av, av.w / 2, 3, GREEN, 230);
             art::fill_round_rect(f, layout::CODE_BOX, 8, 0x0A0D1C, 255);
             art::stroke_round_rect(f, layout::CODE_BOX, 8, 1, 0x3A3418, 255);
@@ -1332,6 +1565,15 @@ impl Ui {
             self.segment_control(row, hits, *sel, i == 3 && dim_scale);
         }
         self.button(layout::OPEN_LOGS, Hit::OpenLogs, false);
+        let r = layout::AUTO_UPDATE;
+        let hot = self.hot(Hit::AutoUpdate);
+        {
+            let f = &mut self.frame;
+            art::fill_round_rect(f, r, 12, if hot { CARD_HOT } else { CARD }, 225);
+            art::stroke_round_rect(f, r, 12, 1, BORDER, 255);
+        }
+        let on = self.ctx.settings.auto_update;
+        self.switch(layout::AUTO_UPDATE_SWITCH, on, true);
     }
 
     fn compose_debug(&mut self) {
@@ -1430,6 +1672,12 @@ impl Ui {
             let l = layout::info_line(i);
             art::fill_rect(f, Rect::new(l.x, l.bottom() + 2, l.w, 1), BORDER, 160);
         }
+        if self.upd == UpdState::Checking {
+            art::fill_parallelogram(&mut self.frame, layout::CHECK_UPDATE, SKEW, 0x222944, 255);
+        } else {
+            let avail = self.upd == UpdState::Available;
+            self.button(layout::CHECK_UPDATE, Hit::CheckUpdate, avail);
+        }
     }
 
     // -------------------------------------------------------------- texts
@@ -1495,14 +1743,10 @@ impl Ui {
                 }
                 let on = p.id == s.selected;
                 let name = self.profile_name(p.id);
-                gdi::text(
-                    dc,
-                    f.avatar,
-                    &initial(&name, p.id),
-                    layout::row_avatar(row),
-                    0xFFFFFF,
-                    DT_CENTER,
-                );
+                let av = layout::row_avatar(row);
+                if !self.has_avatar(self.avatars.get(i).and_then(|o| o.as_ref()), av.w) {
+                    gdi::text(dc, f.avatar, &initial(&name, p.id), av, 0xFFFFFF, DT_CENTER);
+                }
                 gdi::text(
                     dc,
                     f.title,
@@ -1530,11 +1774,15 @@ impl Ui {
             SOFT,
             DT_CENTER,
         );
-        match self.tab {
-            Tab::Home => self.draw_home(dc),
-            Tab::Account => self.draw_account(dc),
-            Tab::Settings => self.draw_settings(dc),
-            Tab::Info => self.draw_info(dc),
+        if self.upd_dialog {
+            self.draw_update(dc);
+        } else {
+            match self.tab {
+                Tab::Home => self.draw_home(dc),
+                Tab::Account => self.draw_account(dc),
+                Tab::Settings => self.draw_settings(dc),
+                Tab::Info => self.draw_info(dc),
+            }
         }
         let f = &self.fonts;
         let s = &self.ctx.settings;
@@ -1568,14 +1816,17 @@ impl Ui {
             Phase::Playing => gdi::text(dc, f.title, strings::PLAYING, pr, SOFT, DT_CENTER),
         }
         let name = self.profile_name(s.selected);
-        gdi::text(
-            dc,
-            f.avatar,
-            &initial(&name, s.selected),
-            layout::SUMMARY_AVATAR,
-            0xFFFFFF,
-            DT_CENTER,
-        );
+        let sel_avatar = self.avatar_rel(s.selected);
+        if !self.has_avatar(sel_avatar.as_ref(), layout::SUMMARY_AVATAR.w) {
+            gdi::text(
+                dc,
+                f.avatar,
+                &initial(&name, s.selected),
+                layout::SUMMARY_AVATAR,
+                0xFFFFFF,
+                DT_CENTER,
+            );
+        }
         gdi::text(dc, f.h1, &name, layout::SUMMARY_NAME, TEXT, DT_RIGHT);
         let server = match s.server {
             ServerChoice::Iran => strings::SERVER_IRAN,
@@ -1675,14 +1926,17 @@ impl Ui {
             },
             None => (strings::PLAYER_NEVER_SYNCED.to_string(), SOFT),
         };
-        gdi::text(
-            dc,
-            f.avatar,
-            &initial(&pname, self.ctx.settings.selected),
-            layout::ACC_AVATAR,
-            0xFFFFFF,
-            DT_CENTER,
-        );
+        let acc_avatar = self.avatar_rel(self.ctx.settings.selected);
+        if !self.has_avatar(acc_avatar.as_ref(), layout::ACC_AVATAR.w) {
+            gdi::text(
+                dc,
+                f.avatar,
+                &initial(&pname, self.ctx.settings.selected),
+                layout::ACC_AVATAR,
+                0xFFFFFF,
+                DT_CENTER,
+            );
+        }
         gdi::text(dc, f.h1, &title, layout::ACC_NAME, title_color, DT_RIGHT);
         gdi::text(
             dc,
@@ -2065,6 +2319,133 @@ impl Ui {
             TEXT,
             DT_CENTER,
         );
+        let r = layout::AUTO_UPDATE;
+        gdi::text(
+            dc,
+            f.title,
+            strings::SET_UPDATE,
+            Rect::new(r.x + 380, r.y + 6, r.w - 380 - 16, 26),
+            TEXT,
+            DT_RIGHT,
+        );
+        gdi::text(
+            dc,
+            f.small,
+            strings::SET_UPDATE_SUB,
+            Rect::new(r.x + 96, r.y + 32, r.w - 96 - 16, 22),
+            MUTED,
+            DT_RIGHT,
+        );
+    }
+
+    fn draw_update(&self, dc: HDC) {
+        let f = &self.fonts;
+        let d = layout::UPD_DLG;
+        let current = env!("CARGO_PKG_VERSION");
+        gdi::text(
+            dc,
+            f.brand,
+            strings::TAG_UPDATE,
+            layout::UPD_TAG,
+            ON_GREEN,
+            DT_CENTER,
+        );
+        let m = self.upd_manifest.as_ref();
+        let version = m.map(|m| m.version.as_str()).unwrap_or("");
+        gdi::text(
+            dc,
+            f.h1,
+            &strings::update_title(version),
+            layout::UPD_TITLE,
+            TEXT,
+            DT_RIGHT,
+        );
+        gdi::text(
+            dc,
+            f.small,
+            &strings::update_sub(
+                current,
+                m.map(|m| m.channel.as_str()).unwrap_or(""),
+                m.map(|m| m.published_at.as_str()).unwrap_or(""),
+            ),
+            layout::UPD_SUB,
+            MUTED,
+            DT_RIGHT,
+        );
+        let n = layout::UPD_NOTES;
+        gdi::text(
+            dc,
+            f.title,
+            strings::UPDATE_NOTES,
+            Rect::new(n.x + 16, n.y + 6, n.w - 32, 26),
+            SOFT,
+            DT_RIGHT,
+        );
+        let lines = update::note_lines(
+            m.map(|m| m.notes_fa.as_str()).unwrap_or(""),
+            layout::UPD_NOTE_LINES,
+        );
+        if lines.is_empty() {
+            gdi::text(
+                dc,
+                f.body,
+                strings::UPDATE_NO_NOTES,
+                layout::upd_note_line(0),
+                MUTED,
+                DT_RIGHT,
+            );
+        }
+        for (i, l) in lines.iter().enumerate() {
+            let line = l.trim_start_matches(['-', '*', '•', ' ']);
+            gdi::text(
+                dc,
+                f.body,
+                &format!("•  {line}"),
+                layout::upd_note_line(i),
+                TEXT,
+                DT_RIGHT,
+            );
+        }
+        let (status, color) = match &self.upd {
+            UpdState::Downloading {
+                done,
+                total,
+                mirror,
+            } => (strings::update_progress(*done, *total, *mirror), SOFT),
+            UpdState::Installing => (strings::UPDATE_INSTALLING.to_string(), GREEN),
+            UpdState::Failed(e) => (strings::update_failed(e), RED),
+            UpdState::Checking => (strings::UPDATE_CHECKING.to_string(), SOFT),
+            _ if self.installed() => (strings::UPDATE_INSTALL_NOTE.to_string(), MUTED),
+            _ => (strings::UPDATE_PORTABLE_NOTE.to_string(), MUTED),
+        };
+        gdi::paragraph(dc, f.small, &status, layout::UPD_STATUS, color, DT_RIGHT);
+        let now = match &self.upd {
+            UpdState::Failed(_) => strings::UPDATE_RETRY.to_string(),
+            UpdState::Downloading { done, total, .. } => {
+                format!("{}٪", (done.saturating_mul(100) / (*total).max(1)).min(100))
+            }
+            UpdState::Installing => "…".to_string(),
+            _ => strings::UPDATE_NOW.to_string(),
+        };
+        let working = matches!(
+            self.upd,
+            UpdState::Downloading { .. } | UpdState::Installing
+        );
+        gdi::text(
+            dc,
+            f.button,
+            &now,
+            layout::UPD_NOW,
+            if working { SOFT } else { ON_GREEN },
+            DT_CENTER,
+        );
+        let later = if matches!(self.upd, UpdState::Downloading { .. }) {
+            strings::UPDATE_CANCEL
+        } else {
+            strings::UPDATE_LATER
+        };
+        gdi::text(dc, f.button, later, layout::UPD_LATER, TEXT, DT_CENTER);
+        let _ = d;
     }
 
     fn draw_debug(&self, dc: HDC) {
@@ -2261,6 +2642,28 @@ impl Ui {
             DIM,
             DT_RIGHT,
         );
+        let checking = self.upd == UpdState::Checking;
+        let avail = self.upd == UpdState::Available;
+        gdi::text(
+            dc,
+            f.button,
+            if checking {
+                strings::UPDATE_CHECKING
+            } else {
+                strings::CHECK_UPDATE
+            },
+            layout::CHECK_UPDATE,
+            if avail { ON_GREEN } else { TEXT },
+            DT_CENTER,
+        );
+        gdi::text(
+            dc,
+            f.small,
+            &self.upd_note,
+            layout::CHECK_UPDATE_NOTE,
+            if avail { GREEN } else { MUTED },
+            DT_LEFT,
+        );
     }
 
     /// The intro layer: a dark veil (fading out) with the ZHUFYER PLAY title
@@ -2381,6 +2784,9 @@ impl Ui {
             // SAFETY: our timer.
             unsafe { KillTimer(self.hwnd, TIMER_ANIM) };
             logf!("intro finished");
+            if self.upd == UpdState::Available && !self.upd_shown && self.phase == Phase::Idle {
+                self.open_update_dialog();
+            }
             self.invalidate();
         }
     }
@@ -2402,9 +2808,16 @@ impl Ui {
         let s = &self.ctx.settings;
         let mut selected_snapshot = None;
         let mut subtitles = Vec::with_capacity(s.profiles.len());
+        let mut avatars = Vec::with_capacity(s.profiles.len());
+        let mut changed_avatars = Vec::new();
         for p in &s.profiles {
             let acc = account::read_account(&account::read_game_info(&s.game_info_file(p.id)));
             let snap = acc.folder.as_deref().and_then(snapshot::read);
+            let av = snap.as_ref().and_then(|sn| sn.avatar_image.clone());
+            if self.avatar_logged.get(&p.id) != Some(&av) {
+                changed_avatars.push((p.id, snap.as_ref().and_then(|sn| sn.avatar_id), av.clone()));
+            }
+            avatars.push(av);
             let sub = match &snap {
                 Some(sn) => match (sn.player_name(), sn.level) {
                     (Some(n), Some(l)) => format!("{n}  ·  {}", strings::level_value(Some(l))),
@@ -2430,6 +2843,32 @@ impl Ui {
             self.account = Account::default();
         }
         self.subtitles = subtitles;
+        self.avatars = avatars;
+        for (id, avatar_id, rel) in changed_avatars {
+            if rel.is_some() || self.avatar_logged.contains_key(&id) {
+                let found = rel.as_ref().is_some_and(|r| {
+                    let base = self.ctx.install.data_dir.join(r.replace('/', "\\"));
+                    base.is_file()
+                        || base
+                            .with_file_name(format!(
+                                "{}@2x.png",
+                                base.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+                            ))
+                            .is_file()
+                });
+                logf!(
+                    "avatar: profile {id} avatar_id {} -> {} ({})",
+                    avatar_id.map_or("-".to_string(), |a| a.to_string()),
+                    rel.as_deref().unwrap_or("-"),
+                    if found {
+                        "game asset found, shown as the profile picture"
+                    } else {
+                        "no picture, letter shown"
+                    }
+                );
+            }
+            self.avatar_logged.insert(id, rel);
+        }
         self.snapshot = selected_snapshot;
         self.clamp_scroll();
         self.invalidate();
@@ -2454,7 +2893,7 @@ impl Ui {
     fn sync_edit(&mut self) {
         let name = self.profile_name(self.ctx.settings.selected);
         set_text(self.edit, &name);
-        let show = if self.tab == Tab::Account && self.acc == AccSub::Manage {
+        let show = if self.tab == Tab::Account && self.acc == AccSub::Manage && !self.upd_dialog {
             SW_SHOW
         } else {
             SW_HIDE
@@ -2578,6 +3017,11 @@ impl Ui {
                 console::open(&self.debug_log_path(), true, self.fonts.ui);
                 return Vec::new();
             }
+            Hit::UpdateNow => return self.update_now(),
+            Hit::UpdateLater => {
+                self.update_later();
+                return Vec::new();
+            }
             Hit::EditDebugConfig => {
                 if !self.debug_path.is_file() {
                     if let Err(e) = std::fs::write(&self.debug_path, debugcfg::DEFAULT_TEXT) {
@@ -2662,6 +3106,20 @@ impl Ui {
                 }
             }
             Hit::Verbose(v) => self.set_debug("verbose", &v.to_string()),
+            Hit::AutoUpdate => {
+                let on = !self.ctx.settings.auto_update;
+                match self.ctx.settings.save_auto_update(on) {
+                    Ok(()) => logf!("update: automatic check {}", if on { "on" } else { "off" }),
+                    Err(e) => logf!("saving update setting: {e}"),
+                }
+            }
+            Hit::CheckUpdate => {
+                if self.upd == UpdState::Available && self.upd_manifest.is_some() {
+                    self.open_update_dialog();
+                } else {
+                    self.check_update(true);
+                }
+            }
             Hit::SaveName => self.save_name(),
             Hit::CopyDevice => {
                 if let Some(v) = self.account.device.clone() {
@@ -2865,6 +3323,9 @@ impl Ui {
             ShowWindow(self.hwnd, SW_SHOW);
             SetForegroundWindow(self.hwnd);
         }
+        if self.upd == UpdState::Available && !self.upd_shown {
+            self.open_update_dialog();
+        }
         logf!(
             "session ended (code {:?}, {} s, window seen: {}) - back to the launcher",
             o.exit_code,
@@ -2914,6 +3375,230 @@ impl Ui {
         Vec::new()
     }
 
+    // ---------------------------------------------------------------- auto-update
+
+    /// Fetches the release manifest on a worker thread (`manual`: from the
+    /// info tab, so the result is reported even when there is no update).
+    fn check_update(&mut self, manual: bool) {
+        if matches!(
+            self.upd,
+            UpdState::Checking | UpdState::Downloading { .. } | UpdState::Installing
+        ) {
+            return;
+        }
+        let env = std::env::var("FRUITCRAFT_UPDATE_URL").ok();
+        let Some(url) = update::manifest_url(env.as_deref()) else {
+            logf!("update: checks switched off (FRUITCRAFT_UPDATE_URL)");
+            if manual {
+                self.flash(&strings::update_check_failed("off"));
+            }
+            return;
+        };
+        logf!(
+            "update: checking {url} ({})",
+            if manual { "manual" } else { "at start" }
+        );
+        self.upd = UpdState::Checking;
+        self.invalidate();
+        let hwnd = self.hwnd as isize;
+        std::thread::spawn(move || {
+            let result = http::get_text(&url, 256 * 1024, 8000).and_then(|t| update::parse(&t));
+            post_box(
+                hwnd as HWND,
+                WM_UPDATE_CHECKED,
+                Box::new(UpdChecked { manual, result }),
+            );
+        });
+    }
+
+    fn on_update_checked(&mut self, c: UpdChecked) {
+        let current = env!("CARGO_PKG_VERSION");
+        match c.result {
+            Ok(m) if update::is_newer(&m.version, current) => {
+                logf!(
+                    "update: version {} available (current {current}; setup {}, zip {})",
+                    m.version,
+                    m.setup.as_ref().map_or("-".into(), |a| a.urls.join(" | ")),
+                    m.windows_zip
+                        .as_ref()
+                        .map_or("-".into(), |a| a.urls.join(" | "))
+                );
+                let changed = self.upd_manifest.as_ref().map(|o| &o.version) != Some(&m.version);
+                self.upd_note = strings::update_title(&m.version);
+                self.upd_manifest = Some(m);
+                if changed {
+                    self.upd_shown = false;
+                }
+                if self.update_asset().is_none() {
+                    logf!("update: no usable download for this copy in the manifest");
+                    self.upd = UpdState::None;
+                    if c.manual {
+                        self.flash(&strings::update_check_failed("no download"));
+                    }
+                } else {
+                    self.upd = UpdState::Available;
+                    self.set_status(&strings::update_available_status(
+                        &self
+                            .upd_manifest
+                            .as_ref()
+                            .map(|m| m.version.clone())
+                            .unwrap_or_default(),
+                    ));
+                    // after the intro (see skip_intro) and never over a running game
+                    if self.phase == Phase::Idle
+                        && self.intro.is_none()
+                        && (c.manual || !self.upd_shown)
+                    {
+                        self.open_update_dialog();
+                    }
+                }
+            }
+            Ok(m) => {
+                logf!(
+                    "update: up to date (latest {}, current {current})",
+                    m.version
+                );
+                self.upd = UpdState::None;
+                self.upd_note = strings::update_up_to_date(current);
+                if c.manual {
+                    self.flash(&strings::update_up_to_date(current));
+                }
+            }
+            Err(e) => {
+                logf!("update: check failed: {e}");
+                self.upd = UpdState::None;
+                self.upd_note = strings::update_check_failed(&e);
+                if c.manual {
+                    self.flash(&strings::update_check_failed(&e));
+                }
+            }
+        }
+        self.invalidate();
+    }
+
+    fn open_update_dialog(&mut self) {
+        self.upd_dialog = true;
+        self.upd_shown = true;
+        self.naming = false;
+        self.hover = None;
+        logf!("update: dialog shown");
+        self.sync_edit();
+        self.invalidate();
+    }
+
+    fn update_later(&mut self) {
+        match self.upd {
+            UpdState::Installing => return,
+            UpdState::Downloading { .. } => {
+                logf!("update: download cancelled");
+                self.upd_cancel.store(true, Ordering::Relaxed);
+                return;
+            }
+            _ => {}
+        }
+        self.upd_dialog = false;
+        logf!("update: dialog closed (later)");
+        if let Some(m) = &self.upd_manifest {
+            let v = m.version.clone();
+            self.set_status(&strings::update_available_status(&v));
+        }
+        self.sync_edit();
+        self.invalidate();
+    }
+
+    fn update_now(&mut self) -> Vec<Deferred> {
+        if !matches!(self.upd, UpdState::Available | UpdState::Failed(_)) {
+            return Vec::new();
+        }
+        let Some(asset) = self.update_asset() else {
+            return Vec::new();
+        };
+        let dir = std::env::temp_dir().join("FruitcraftUpdate");
+        self.upd_cancel = Arc::new(AtomicBool::new(false));
+        let cancel = self.upd_cancel.clone();
+        self.upd = UpdState::Downloading {
+            done: 0,
+            total: asset.size,
+            mirror: 0,
+        };
+        logf!(
+            "update: download {} ({} bytes, sha256 {}) into {}",
+            asset.file_name,
+            asset.size,
+            asset.sha256,
+            dir.display()
+        );
+        self.invalidate();
+        let hwnd = self.hwnd as isize;
+        std::thread::spawn(move || {
+            let mut last = (u64::MAX, usize::MAX);
+            let result = http::download(&asset, &dir, &cancel, |done, total, mirror| {
+                let step = (done.saturating_mul(200) / total.max(1), mirror);
+                if step != last {
+                    last = step;
+                    post_box(
+                        hwnd as HWND,
+                        WM_UPDATE_PROGRESS,
+                        Box::new(UpdProgress {
+                            done,
+                            total,
+                            mirror,
+                        }),
+                    );
+                }
+            });
+            post_box(hwnd as HWND, WM_UPDATE_DONE, Box::new(result));
+        });
+        Vec::new()
+    }
+
+    fn on_update_progress(&mut self, p: UpdProgress) {
+        if matches!(self.upd, UpdState::Downloading { .. }) {
+            self.upd = UpdState::Downloading {
+                done: p.done,
+                total: p.total,
+                mirror: p.mirror,
+            };
+            self.invalidate();
+        }
+    }
+
+    fn on_update_done(&mut self, r: Result<PathBuf, String>) -> Vec<Deferred> {
+        match r {
+            Ok(path) if self.installed() => {
+                self.upd = UpdState::Installing;
+                self.invalidate();
+                vec![Deferred::RunSetup(path, self.ctx.install.exe_dir.clone())]
+            }
+            Ok(path) => {
+                self.upd = UpdState::None;
+                self.upd_dialog = false;
+                self.sync_edit();
+                self.invalidate();
+                if let Some(dir) = path.parent() {
+                    shell::open(dir);
+                }
+                vec![Deferred::Alert(
+                    alert::Kind::Info,
+                    strings::update_zip_ready(&path.display().to_string()),
+                )]
+            }
+            Err(e) if e == "cancelled" => {
+                self.upd = UpdState::Available;
+                self.upd_dialog = false;
+                self.sync_edit();
+                self.invalidate();
+                Vec::new()
+            }
+            Err(e) => {
+                logf!("update: failed: {e}");
+                self.upd = UpdState::Failed(e);
+                self.invalidate();
+                Vec::new()
+            }
+        }
+    }
+
     fn scroll_by(&mut self, x: i32, y: i32, dy: i32) {
         if layout::LIST.contains(x, y) || layout::SIDEBAR.contains(x, y) {
             let n = self.ctx.settings.profiles.len();
@@ -2932,6 +3617,13 @@ impl Ui {
             if key == VK_ESCAPE {
                 return Vec::new();
             }
+        }
+        if self.upd_dialog {
+            return match key {
+                k if k == VK_RETURN => self.action(Hit::UpdateNow),
+                k if k == VK_ESCAPE => self.action(Hit::UpdateLater),
+                _ => Vec::new(),
+            };
         }
         match key {
             KEY_EDIT_ENTER => {
@@ -3189,6 +3881,32 @@ fn run_deferred(hwnd: HWND, list: Vec<Deferred>) {
                 .unwrap_or_default();
                 run_deferred(hwnd, more);
             }
+            Deferred::RunSetup(setup, dir) => {
+                let started = std::process::Command::new(&setup)
+                    .args(["--silent", "--update", "--launch", "--dir"])
+                    .arg(&dir)
+                    .current_dir(setup.parent().unwrap_or(&dir))
+                    .spawn();
+                match started {
+                    Ok(child) => {
+                        logf!(
+                            "update: started {} --silent --update --launch --dir {} (pid {}); closing the launcher",
+                            setup.display(),
+                            dir.display(),
+                            child.id()
+                        );
+                        // SAFETY: our window; WM_DESTROY posts the quit message.
+                        unsafe { DestroyWindow(hwnd) };
+                    }
+                    Err(e) => {
+                        logf!("update: could not start {}: {e}", setup.display());
+                        with_ui(|ui| {
+                            ui.upd = UpdState::Failed(e.to_string());
+                            ui.invalidate();
+                        });
+                    }
+                }
+            }
             Deferred::Close => {
                 // SAFETY: our window; WM_DESTROY posts the quit message.
                 unsafe { DestroyWindow(hwnd) };
@@ -3331,6 +4049,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let o = unsafe { Box::from_raw(lparam as *mut Outcome) };
             with_ui(|ui| {
                 deferred = ui.on_game_ended(*o);
+                0
+            })
+        }
+        WM_UPDATE_CHECKED => {
+            // SAFETY: posted by post_box with a Box<UpdChecked>.
+            let c = unsafe { Box::from_raw(lparam as *mut UpdChecked) };
+            with_ui(|ui| {
+                ui.on_update_checked(*c);
+                0
+            })
+        }
+        WM_UPDATE_PROGRESS => {
+            // SAFETY: posted by post_box with a Box<UpdProgress>.
+            let p = unsafe { Box::from_raw(lparam as *mut UpdProgress) };
+            with_ui(|ui| {
+                ui.on_update_progress(*p);
+                0
+            })
+        }
+        WM_UPDATE_DONE => {
+            // SAFETY: posted by post_box with a Box<Result<PathBuf, String>>.
+            let r = unsafe { Box::from_raw(lparam as *mut Result<PathBuf, String>) };
+            with_ui(|ui| {
+                deferred = ui.on_update_done(*r);
                 0
             })
         }

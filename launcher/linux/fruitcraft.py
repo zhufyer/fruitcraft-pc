@@ -11,6 +11,8 @@ libraqm (HarfBuzz) when available; otherwise pre-rendered labels are used.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import queue
 import shutil
@@ -55,6 +57,7 @@ XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"
 XDG_STATE = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
 PROFILES = os.path.join(XDG_DATA, APP, "profiles")        # same as 0.1.x
 SERVER_PREF = os.path.join(XDG_CONFIG, "fruitcraft", "server.txt")  # same as 0.1.13
+UPDATE_PREF = os.path.join(XDG_CONFIG, "fruitcraft", "update.txt")  # "off" disables update checks (0.2.2)
 PROFILE_COUNT = 4
 MAX_NAME = 32
 
@@ -252,6 +255,126 @@ def resolve_server(choice: str, in_iran: bool, probe) -> tuple[str, bool]:
 
 
 # ----------------------------------------------------------------- wine
+# ----------------------------------------------------------------- auto-update
+# Same manifest as the Windows launcher (served by the project website). On
+# Linux the launcher tells about a newer version and downloads the Linux zip
+# (verified by SHA-256) into ~/Downloads; installing is unzipping it.
+MANIFEST_URL = "https://dev.staffwind.ir/fruitcraft-pc/latest.json"
+GITHUB_RELEASES = "https://github.com/zhufyer/fruitcraft-pc/releases/download"
+
+
+def version_parts(v: str) -> list:
+    v = (v or "").strip().lstrip("vV")
+    for sep in "-+ ":
+        v = v.split(sep)[0]
+    out = []
+    for p in v.split("."):
+        digits = ""
+        for c in p:
+            if not c.isdigit():
+                break
+            digits += c
+        out.append(int(digits) if digits else 0)
+    return out
+
+
+def is_newer(candidate: str, current: str) -> bool:
+    a, b = version_parts(candidate), version_parts(current)
+    n = max(len(a), len(b))
+    return a + [0] * (n - len(a)) > b + [0] * (n - len(b))
+
+
+def _url_ok(u) -> bool:
+    return isinstance(u, str) and (u.startswith("https://") or u.startswith("http://127.0.0.1")
+                                   or u.startswith("http://localhost"))
+
+
+def parse_manifest(text: str) -> dict | None:
+    """The manifest's version, notes and Linux download, or None when unusable."""
+    try:
+        m = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(m, dict):
+        return None
+    version = str(m.get("version") or "").strip().lstrip("vV")
+    if not any(version_parts(version)):
+        return None
+    lin = m.get("linux") if isinstance(m.get("linux"), dict) else {}
+    url, sha, size = lin.get("zip_url"), str(lin.get("sha256") or "").lower(), lin.get("size")
+    asset = None
+    if _url_ok(url) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha) \
+            and isinstance(size, int) and size > 0:
+        name = url.split("?")[0].rstrip("/").rsplit("/", 1)[-1] or "fruitcraft-linux.zip"
+        urls = [url]
+        fb = lin.get("zip_fallback_url")
+        fb = fb if _url_ok(fb) else "%s/v%s/%s" % (GITHUB_RELEASES, version, name)
+        if fb != url:
+            urls.append(fb)
+        asset = {"urls": urls, "sha256": sha, "size": size, "name": name}
+    return {"version": version, "notes": str(m.get("notes_fa") or ""), "linux": asset}
+
+
+def manifest_url() -> str | None:
+    env = os.environ.get("FRUITCRAFT_UPDATE_URL", "").strip()
+    if env.lower() in ("off", "0"):
+        return None
+    return env or MANIFEST_URL
+
+
+def update_enabled(path: str) -> bool:
+    return (_read(path) or "auto").strip().lower() not in ("off", "0", "no", "false")
+
+
+def fetch_manifest(url: str, timeout: float = 8.0) -> dict | None:
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "FruitcraftPC-Linux/" + VERSION,
+                                               "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return parse_manifest(r.read(256 * 1024).decode("utf-8"))
+
+
+def download_verified(asset: dict, dest_dir: str, progress=None) -> str:
+    """Downloads the asset (mirror first, then GitHub) and checks size + SHA-256."""
+    import urllib.request
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, asset["name"])
+    part = dest + ".part"
+    last = "no download URL"
+    for i, url in enumerate(asset["urls"]):
+        try:
+            h = hashlib.sha256()
+            done = 0
+            req = urllib.request.Request(url, headers={"User-Agent": "FruitcraftPC-Linux/" + VERSION})
+            with urllib.request.urlopen(req, timeout=20) as r, open(part, "wb") as f:
+                while True:
+                    chunk = r.read(256 * 1024)
+                    if not chunk:
+                        break
+                    done += len(chunk)
+                    if done > asset["size"]:
+                        raise OSError("more data than announced")
+                    h.update(chunk)
+                    f.write(chunk)
+                    if progress:
+                        progress(done, asset["size"], i)
+            if done != asset["size"]:
+                raise OSError("got %d of %d bytes" % (done, asset["size"]))
+            if h.hexdigest() != asset["sha256"]:
+                raise OSError("SHA-256 mismatch")
+            os.replace(part, dest)
+            log("update: %s verified (%d bytes)" % (dest, done))
+            return dest
+        except Exception as exc:  # noqa: BLE001 - any failure moves on to the next mirror
+            last = "%s: %s" % (url, exc)
+            log("update: " + last)
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+    raise OSError(last)
+
+
 def find_wine() -> str | None:
     for name in ("wine", "wine64", "wine-stable", "wine-development"):
         p = shutil.which(name)
@@ -491,6 +614,11 @@ class Launcher(tk.Tk):
         self.redraw()
         self.after(100, self._pump)
         log("picker shown")
+        self.update_info = None
+        if update_enabled(UPDATE_PREF) and manifest_url():
+            self.after(1200, self.check_update)
+        else:
+            log("update: automatic check off")
 
     # -- geometry --------------------------------------------------------
     def _center(self):
@@ -761,6 +889,73 @@ class Launcher(tk.Tk):
             self.after(150, self._pump)
         except tk.TclError:
             pass  # window destroyed
+
+    # -- auto-update -----------------------------------------------------
+    def check_update(self):
+        url = manifest_url()
+        log("update: checking %s" % url)
+
+        def work():
+            try:
+                m = fetch_manifest(url)
+            except Exception as exc:  # noqa: BLE001
+                log("update: check failed: %s" % exc)
+                return
+            self.events.put(("update_checked", m))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_checked(self, m):
+        if not m or not is_newer(m["version"], VERSION) or not m["linux"]:
+            log("update: up to date (latest %s, current %s)" % (m and m["version"], VERSION))
+            return
+        log("update: version %s available" % m["version"])
+        self.update_info = m
+        if self.phase != "idle":
+            return
+        notes = [ln.strip() for ln in m["notes"].splitlines() if ln.strip()][:5]
+        text = "نسخهٔ %s فروت‌کرفت آماده است.\n%s\nفایل zip لینوکس دانلود و بررسی شود؟" % (
+            m["version"], "\n".join("• " + ln.lstrip("-*• ") for ln in notes))
+        if self.dialog(text, ["دانلود", "بعداً"]) != 0:
+            self.set_status("نسخهٔ %s آماده است." % m["version"])
+            return
+        asset = m["linux"]
+        dest_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+
+        def work():
+            try:
+                last = [-1]
+
+                def prog(done, total, mirror):
+                    pct = done * 100 // max(total, 1)
+                    if pct != last[0]:
+                        last[0] = pct
+                        self.events.put(("update_progress", (pct, mirror)))
+                path = download_verified(asset, dest_dir, prog)
+                self.events.put(("update_done", (True, path)))
+            except Exception as exc:  # noqa: BLE001
+                self.events.put(("update_done", (False, str(exc))))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_progress(self, payload):
+        pct, mirror = payload
+        self.set_status("دانلود نسخهٔ تازه از %s: %d٪" % ("سایت" if mirror == 0 else "گیت‌هاب", pct))
+
+    def _on_update_done(self, payload):
+        ok, detail = payload
+        if ok:
+            self.set_status("نسخهٔ تازه دانلود شد.")
+            self.dialog("نسخهٔ تازه دانلود و بررسی شد:\n%s\nآن را در یک پوشهٔ خالی استخراج کن." % detail,
+                        [TEXTS["ok"]])
+            try:
+                subprocess.Popen(["xdg-open", os.path.dirname(detail)], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+        else:
+            self.set_status("به‌روزرسانی انجام نشد.")
+            log("update: failed: %s" % detail)
 
     def _back_to_idle(self, status="hint"):
         self.phase = "idle"

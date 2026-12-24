@@ -278,6 +278,7 @@ do
     heroSet = { [700] = { id = 700, cardId = 13, items = { 1, 2 }, potion = 10 } },
     achievements = { [1] = {}, [3] = {} },
     activeHeroID = 700,
+    avatar = { id = 7, image = "Assets-SD/Avatars/Avatar7.png", name = "Avatar7" },
   }
   check(fruitcraftWriteSnapshot("test") == true, "snapshot written")
   local text = read(r.docs .. "/fruitcraft-profile-2/profile-snapshot.json") or ""
@@ -289,6 +290,13 @@ do
     "snapshot: cards grouped with icon")
   check(text:find('"heroes":[{', 1, true) ~= nil and text:find('"items":2', 1, true) ~= nil, "snapshot: heroes")
   check(text:find('"cards_total":3', 1, true) ~= nil, "snapshot: card total")
+  check(text:find('"avatar_id":7', 1, true) ~= nil, "snapshot: player.avatar_id")
+  check(text:find('"image":"Assets-SD/Avatars/Avatar7.png"', 1, true) ~= nil, "snapshot: avatar image (game asset)")
+  -- an avatar change in the game is picked up by the next snapshot
+  _G.mainPlayer.avatar = { id = 12 }
+  check(fruitcraftWriteSnapshot("avatar") == true, "snapshot rewritten")
+  text = read(r.docs .. "/fruitcraft-profile-2/profile-snapshot.json") or ""
+  check(text:find('"image":"Assets-SD/Avatars/Avatar12.png"', 1, true) ~= nil, "snapshot: avatar from the id alone")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))

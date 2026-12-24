@@ -4,6 +4,9 @@
 //! ```text
 //! fruitcraft-setup.exe                         the setup window
 //! fruitcraft-setup.exe --silent [--dir D] [--no-desktop] [--no-startmenu] [--launch]
+//! fruitcraft-setup.exe --silent --update --dir D --launch
+//!                         launcher auto-update: waits for the launcher to close,
+//!                         keeps shortcuts as they are, logs to %TEMP%\FruitcraftUpdate\setup.log
 //! uninstall.exe --uninstall [--silent] [--dir D] [--remove-data]
 //! fruitcraft-setup.exe --page options|finish  open the window on a page (screenshots)
 //! ```
@@ -38,6 +41,8 @@ pub struct Args {
     pub launch: bool,
     pub remove_data: bool,
     pub page: Option<String>,
+    /// Started by the launcher's auto-update.
+    pub update: bool,
 }
 
 pub fn parse(args: &[String]) -> Args {
@@ -60,6 +65,7 @@ pub fn parse(args: &[String]) -> Args {
         launch: has("--launch"),
         remove_data: has("--remove-data"),
         page: value("--page"),
+        update: has("--update"),
     }
 }
 
@@ -116,20 +122,66 @@ fn silent(a: &Args) -> i32 {
             .clone()
             .or_else(winsys::installed_dir)
             .unwrap_or_else(install::default_dir),
-        desktop: a.desktop,
-        start_menu: a.start_menu,
+        // an update keeps the shortcuts the player has (same folder, same target)
+        desktop: a.desktop && !a.update,
+        start_menu: a.start_menu && !a.update,
     };
-    match install::install(&pkg, &opts, &progress) {
+    let log = |msg: &str| {
+        if a.update {
+            update_log(msg);
+        }
+    };
+    if a.update {
+        log(&format!(
+            "update to {} into {}",
+            env!("CARGO_PKG_VERSION"),
+            opts.dir.display()
+        ));
+        // the launcher closes itself right after starting us
+        if !install::wait_unlocked(&opts.dir, std::time::Duration::from_secs(60)) {
+            log("the launcher / game is still running after 60 s");
+        }
+    }
+    let result = install::install(&pkg, &opts, &progress);
+    match result {
         Ok(()) => {
+            log("installed");
             if a.launch {
-                let _ = winsys::launch(&opts.dir);
+                match winsys::launch(&opts.dir) {
+                    Ok(()) => log("launcher started"),
+                    Err(e) => log(&format!("starting the launcher failed: {e}")),
+                }
             }
             0
         }
         Err(e) => {
+            log(&format!("install failed: {e}"));
             eprintln!("{e}");
+            if a.update && a.launch {
+                // the old version is still there: bring the player back to it
+                let _ = winsys::launch(&opts.dir);
+            }
             1
         }
+    }
+}
+
+/// `%TEMP%\FruitcraftUpdate\setup.log` (an update runs without a window).
+#[cfg(windows)]
+fn update_log(msg: &str) {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join("FruitcraftUpdate");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("setup.log"))
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{secs}] {msg}");
     }
 }
 
@@ -153,5 +205,8 @@ mod tests {
         assert!(a.uninstall && a.silent && a.desktop);
         let a = parse(&v("--page options"));
         assert_eq!(a.page.as_deref(), Some("options"));
+        assert!(!a.update);
+        let a = parse(&v("--silent --update --launch --dir D"));
+        assert!(a.update && a.launch && a.silent);
     }
 }

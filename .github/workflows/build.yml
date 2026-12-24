@@ -120,11 +120,29 @@ jobs:
           Get-Content "fruitcraft-v$env:VERSION-SHA256SUMS.txt"
           Pop-Location
 
+      - name: Newer test build for the auto-update test (not released)
+        shell: pwsh
+        run: |
+          # same package + a marker file: the smoke test updates the installed
+          # release to this build through the launcher's own update flow
+          "0.2.99-test (auto-update test build of $env:VERSION, $env:GITHUB_SHA)" | Set-Content -Encoding ascii stage/Fruitcraft/update-test-build.txt
+          New-Item -ItemType Directory update-test | Out-Null
+          python scripts/make-setup.py zip stage update-test/fruitcraft-v0.2.99-test-windows.zip
+          python scripts/make-setup.py setup staging/fruitcraft-setup-program.exe update-test/fruitcraft-v0.2.99-test-windows.zip update-test/fruitcraft-v0.2.99-test-setup.exe
+          Remove-Item update-test/fruitcraft-v0.2.99-test-windows.zip
+          Remove-Item stage/Fruitcraft/update-test-build.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: fruitcraft-packages
           path: dist/*
           retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fruitcraft-update-test
+          path: update-test/*
+          retention-days: 3
 
   windows-smoke:
     name: smoke test on Windows (setup, launcher, game)
@@ -142,6 +160,11 @@ jobs:
           name: fruitcraft-packages
           path: dist
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: fruitcraft-update-test
+          path: update-test
+
       - name: Bigger screen
         shell: pwsh
         continue-on-error: true
@@ -154,7 +177,8 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-ChildItem dist -Filter '*-setup.exe' | Select-Object -First 1
-          tests/windows/smoke.ps1 -Setup $setup.FullName -Out shots
+          $upd = Get-ChildItem update-test -Filter '*-setup.exe' | Select-Object -First 1
+          tests/windows/smoke.ps1 -Setup $setup.FullName -Out shots -UpdateSetup $upd.FullName
           $code = $LASTEXITCODE
           Write-Host "---- fruitcraft.log"; Get-Content shots/fruitcraft.log -ErrorAction SilentlyContinue
           Write-Host "---- fruitcraft-engine.log (tail)"; Get-Content shots/fruitcraft-engine.log -ErrorAction SilentlyContinue | Select-Object -Last 150

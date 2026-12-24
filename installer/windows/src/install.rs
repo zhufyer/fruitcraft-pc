@@ -108,9 +108,33 @@ pub fn read_manifest(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Files the player may have changed: an existing copy is kept on reinstall
+/// and update (only installed when missing).
+pub const KEEP_IF_PRESENT: [&str; 1] = ["debug.config"];
+
 /// True when a file is in use (a running launcher or game).
 fn locked(path: &Path) -> bool {
     path.is_file() && fs::OpenOptions::new().append(true).open(path).is_err()
+}
+
+const PROGRAMS: [&str; 3] = [
+    LAUNCHER,
+    "engine/Corona.Shell.exe",
+    "engine-softgl/Corona.Shell.exe",
+];
+
+/// Waits until the launcher and the game in `dir` are closed (or `limit`).
+pub fn wait_unlocked(dir: &Path, limit: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if !PROGRAMS.iter().any(|f| locked(&dir.join(f))) {
+            return true;
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
 }
 
 /// Copies the package into `opts.dir`, writes the uninstaller, the manifest,
@@ -138,7 +162,12 @@ pub fn install(pkg: &Package, opts: &Options, progress: &Progress) -> io::Result
     for e in &pkg.entries {
         progress.set(done, total, &e.path);
         let rel = payload::safe_relative(&e.path).ok_or_else(|| err("unsafe path"))?;
-        payload::extract(&mut f, pkg.span, e, &dir.join(rel))
+        let dest = dir.join(rel);
+        if KEEP_IF_PRESENT.contains(&e.path.as_str()) && dest.is_file() {
+            done += e.size;
+            continue;
+        }
+        payload::extract(&mut f, pkg.span, e, &dest)
             .map_err(|x| err(format!("{}: {x}", e.path)))?;
         done += e.size;
     }

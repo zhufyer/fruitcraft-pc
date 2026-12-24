@@ -34,6 +34,7 @@ mod server;
 mod settings;
 mod snapshot;
 mod strings;
+mod update;
 
 #[cfg(windows)]
 mod win;

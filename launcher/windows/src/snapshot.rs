@@ -39,6 +39,12 @@ pub struct Snapshot {
     pub cards_total: i64,
     pub cards: Vec<Item>,
     pub heroes: Vec<Item>,
+    /// The avatar the player picked in the game (`player/load` `avatar_id`,
+    /// `mainPlayer.avatar` = `Data.Avatars.getAvatarByID(avatar_id)`).
+    pub avatar_id: Option<i64>,
+    /// Its picture, relative to the game's data folder
+    /// (`Assets-SD/Avatars/Avatar<id>.png`, the game's own asset).
+    pub avatar_image: Option<String>,
 }
 
 impl Snapshot {
@@ -86,6 +92,24 @@ fn item(v: &Value) -> Option<Item> {
     })
 }
 
+/// The game's own avatar picture for an avatar id, as the game builds it
+/// (`Constants.Path_Assets .. "Avatars/Avatar" .. id .. ".png"`; id 0 = 1).
+pub fn avatar_asset(id: i64) -> Option<String> {
+    let id = if id == 0 { 1 } else { id };
+    (1..=100_000)
+        .contains(&id)
+        .then(|| format!("Assets-SD/Avatars/Avatar{id}.png"))
+}
+
+/// The game builds "Assets/..." paths for HD art; this package ships the
+/// "Assets-SD" set.
+fn normalize_asset(p: &str) -> String {
+    match p.strip_prefix("Assets/") {
+        Some(rest) => format!("Assets-SD/{rest}"),
+        None => p.to_string(),
+    }
+}
+
 /// Icon paths must stay inside the data folder.
 fn safe_relative(p: &str) -> bool {
     !p.is_empty()
@@ -97,7 +121,17 @@ fn safe_relative(p: &str) -> bool {
 pub fn parse(text: &str) -> Result<Snapshot, String> {
     let v = json::parse(text)?;
     let p = v.get("player");
+    let av = v.get("avatar");
+    let avatar_id = av.get("id").int().or_else(|| p.get("avatar_id").int());
+    let avatar_image = av
+        .get("image")
+        .str()
+        .map(normalize_asset)
+        .filter(|s| safe_relative(s) && s.to_ascii_lowercase().ends_with(".png"))
+        .or_else(|| avatar_id.and_then(avatar_asset));
     Ok(Snapshot {
+        avatar_id,
+        avatar_image,
         synced_at: v.get("synced_at").int(),
         synced_text: v.get("synced_at_text").text(),
         name: p.get("name").text(),
@@ -157,6 +191,33 @@ mod tests {
             "paths leaving the data folder are dropped"
         );
         assert!(s.heroes[0].active);
+        assert_eq!(s.avatar_id, None);
+        assert_eq!(s.avatar_image, None);
+    }
+
+    #[test]
+    fn avatar_from_the_game() {
+        let s = parse(
+            r#"{"player":{"avatar_id":7},"avatar":{"id":7,"image":"Assets/Avatars/Avatar7.png"}}"#,
+        )
+        .unwrap();
+        assert_eq!(s.avatar_id, Some(7));
+        assert_eq!(
+            s.avatar_image.as_deref(),
+            Some("Assets-SD/Avatars/Avatar7.png")
+        );
+        // only the id (older bootstrap / no image): the game's own path rule
+        let s = parse(r#"{"player":{"avatar_id":0}}"#).unwrap();
+        assert_eq!(
+            s.avatar_image.as_deref(),
+            Some("Assets-SD/Avatars/Avatar1.png")
+        );
+        let s = parse(r#"{"avatar":{"id":3,"image":"../../x.png"}}"#).unwrap();
+        assert_eq!(
+            s.avatar_image.as_deref(),
+            Some("Assets-SD/Avatars/Avatar3.png")
+        );
+        assert_eq!(avatar_asset(-4), None);
     }
 
     #[test]
