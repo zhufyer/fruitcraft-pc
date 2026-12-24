@@ -21,8 +21,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 lua5.1 \
             python3-tk python3-pil python3-pil.imagetk zip
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          # pinned: the first 1.101.0 build (2026-12-24) gave Windows programs that
+          # crash at start (0xC0000005) with this mingw; 1.100.1 is the last known good
+          rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
+          rustup default 1.100.1
           rustup target add x86_64-pc-windows-gnu
+          rustc --version
           python3 -m pip install --user --quiet ruff
 
       - name: Rust launcher - format, lint, unit tests

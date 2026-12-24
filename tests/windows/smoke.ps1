@@ -133,10 +133,34 @@ $env:FRUITCRAFT_DEBUG = "1"
 # hold the intro title long enough for a screenshot
 $env:FRUITCRAFT_INTRO_HOLD_MS = "6000"
 
+# crashes must not wait on a Windows Error Reporting dialog
+New-Item -Path "HKCU:\Software\Microsoft\Windows\Windows Error Reporting" -Force | Out-Null
+Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\Windows Error Reporting" -Name DontShowUI -Value 1 -Type DWord
+function Crash-Report($what) {
+  $ev = Get-WinEvent -FilterHashtable @{ LogName = "Application"; Id = 1000, 1001, 1026 } -MaxEvents 6 -ErrorAction SilentlyContinue
+  foreach ($e in $ev) { Note ("[{0}] event {1} {2}: {3}" -f $what, $e.Id, $e.TimeCreated, ($e.Message -replace "\s+", " ")) }
+}
+
+# ------------------------------------------------------------------ 0. the programs start at all
+$zip = Get-ChildItem (Split-Path $Setup) -Filter '*-windows.zip' | Select-Object -First 1
+if ($zip) {
+  $zdir = "C:\fc-zip-test"
+  Expand-Archive $zip.FullName -DestinationPath $zdir -Force
+  $z = Start-Process -FilePath "$zdir\Fruitcraft\Fruitcraft.exe" -ArgumentList "--no-intro" -PassThru
+  $up = Wait-Until 15 { $z.HasExited -or ((Main-Window $z.Id) -ne [IntPtr]::Zero) }
+  Start-Sleep 2
+  Check (-not $z.HasExited -and (Main-Window $z.Id) -ne [IntPtr]::Zero) "launcher from the zip starts and shows its window (exit: $(if ($z.HasExited) { $z.ExitCode } else { 'running' }))"
+  if ($z.HasExited) { Crash-Report "zip launcher" } else { Shot "zip-launcher"; Stop-Process -Id $z.Id -Force }
+  Get-Content "$zdir\Fruitcraft\fruitcraft.log" -ErrorAction SilentlyContinue | Select-Object -Last 15 | ForEach-Object { Note "zip launcher log: $_" }
+  Remove-Item -Recurse -Force $zdir -ErrorAction SilentlyContinue
+}
+
 # ------------------------------------------------------------------ 1. silent
 $silentDir = "C:\fc-silent-test"
-$p = Start-Process -FilePath $Setup -ArgumentList "--silent", "--dir", $silentDir, "--no-shortcuts" -Wait -PassThru
-Check ($p.ExitCode -eq 0) "silent install exit code 0 (got $($p.ExitCode))"
+$p = Start-Process -FilePath $Setup -ArgumentList "--silent", "--dir", $silentDir, "--no-shortcuts" -PassThru
+[void](Wait-Until 240 { $p.HasExited })
+Check ($p.HasExited -and $p.ExitCode -eq 0) "silent install exit code 0 (got $($p.ExitCode))"
+if ($p.ExitCode -ne 0) { Crash-Report "silent install" }
 Check (Test-Path "$silentDir\Fruitcraft.exe") "silent install: Fruitcraft.exe"
 Check (Test-Path "$silentDir\engine\Corona.Shell.exe") "silent install: engine"
 Check (Test-Path "$silentDir\data\main.lu") "silent install: game data"
@@ -147,8 +171,13 @@ Note "uninstall entry: $($entry.DisplayName) $($entry.DisplayVersion) | $($entry
 Check ($entry.DisplayVersion -eq $Version) "uninstall entry version $Version"
 $count = (Get-ChildItem -Recurse -File $silentDir).Count
 Note "silent install: $count files"
-$p = Start-Process -FilePath "$silentDir\uninstall.exe" -ArgumentList "--uninstall", "--silent" -Wait -PassThru
-Check ($p.ExitCode -eq 0) "silent uninstall exit code 0 (got $($p.ExitCode))"
+if (Test-Path "$silentDir\uninstall.exe") {
+  $p = Start-Process -FilePath "$silentDir\uninstall.exe" -ArgumentList "--uninstall", "--silent" -PassThru
+  [void](Wait-Until 120 { $p.HasExited })
+  Check ($p.HasExited -and $p.ExitCode -eq 0) "silent uninstall exit code 0 (got $($p.ExitCode))"
+} else {
+  Check $false "silent uninstall: uninstall.exe missing"
+}
 [void](Wait-Until 15 { -not (Test-Path $silentDir) })
 Check (-not (Test-Path $silentDir)) "silent uninstall removed the folder"
 Check (-not (Test-Path $key)) "silent uninstall removed the uninstall entry"
