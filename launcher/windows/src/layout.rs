@@ -247,28 +247,20 @@ pub fn news_card(i: usize) -> Rect {
 pub const ACC_CARD: Rect = Rect::new(PAD, TITLE_H + 14, MAIN_W - 2 * PAD, 134);
 pub const ACC_AVATAR: Rect = Rect::new(ACC_CARD.x + ACC_CARD.w - 20 - 64, ACC_CARD.y + 18, 64, 64);
 const ACC_TEXT_R: i32 = ACC_CARD.x + ACC_CARD.w - 20 - 64 - 16;
-pub const ACC_NAME: Rect = Rect::new(
-    ACC_CARD.x + 380,
-    ACC_CARD.y + 12,
-    ACC_TEXT_R - ACC_CARD.x - 380,
-    34,
-);
+/// Left edge of the name / stats column (right of the recovery-code block).
+const ACC_TEXT_L: i32 = ACC_CARD.x + 18 + 68 + 214 + 16;
+pub const ACC_NAME: Rect = Rect::new(ACC_TEXT_L, ACC_CARD.y + 12, ACC_TEXT_R - ACC_TEXT_L, 34);
 pub const ACC_LEVEL: Rect = Rect::new(ACC_TEXT_R - 92, ACC_CARD.y + 52, 92, 24);
 pub const ACC_STATS: Rect = Rect::new(
-    ACC_CARD.x + 380,
+    ACC_TEXT_L,
     ACC_CARD.y + 52,
-    ACC_TEXT_R - 92 - 12 - ACC_CARD.x - 380,
+    ACC_TEXT_R - 92 - 12 - ACC_TEXT_L,
     24,
 );
-pub const ACC_SYNC: Rect = Rect::new(
-    ACC_CARD.x + 380,
-    ACC_CARD.y + 80,
-    ACC_TEXT_R - ACC_CARD.x - 380,
-    20,
-);
-pub const CODE_LABEL: Rect = Rect::new(ACC_CARD.x + 18, ACC_CARD.y + 12, 340, 22);
-pub const CODE_BOX: Rect = Rect::new(ACC_CARD.x + 18 + 74, ACC_CARD.y + 40, 266, 38);
-pub const COPY_CODE: Rect = Rect::new(ACC_CARD.x + 18, ACC_CARD.y + 40, 66, 38);
+pub const ACC_SYNC: Rect = Rect::new(ACC_TEXT_L, ACC_CARD.y + 80, ACC_TEXT_R - ACC_TEXT_L, 20);
+pub const CODE_LABEL: Rect = Rect::new(ACC_CARD.x + 18, ACC_CARD.y + 12, 282, 22);
+pub const CODE_BOX: Rect = Rect::new(ACC_CARD.x + 18 + 68, ACC_CARD.y + 40, 214, 38);
+pub const COPY_CODE: Rect = Rect::new(ACC_CARD.x + 18, ACC_CARD.y + 40, 60, 38);
 pub const ACH_LABEL: Rect = Rect::new(ACC_CARD.right() - 20 - 230, ACC_CARD.y + 104, 230, 22);
 pub const ACH_BAR: Rect = Rect::new(
     ACC_CARD.x + 18,
@@ -468,7 +460,7 @@ pub const INFO_VERSIONS: Rect = Rect::new(PAD, TITLE_H + 234, MAIN_W - 2 * PAD, 
 pub fn info_line(i: usize) -> Rect {
     Rect::new(
         INFO_VERSIONS.x + 20,
-        INFO_VERSIONS.y + 46 + i as i32 * 32,
+        INFO_VERSIONS.y + 44 + i as i32 * 28,
         INFO_VERSIONS.w - 40,
         28,
     )
@@ -635,7 +627,8 @@ mod tests {
             );
         }
         assert!(LIST.bottom() < NEW_PROFILE.y);
-        assert!(info_line(5).bottom() <= INFO_VERSIONS.bottom());
+        // the footnote sits in the last 34 px of the card
+        assert!(info_line(5).bottom() <= INFO_VERSIONS.bottom() - 34);
     }
 
     #[test]

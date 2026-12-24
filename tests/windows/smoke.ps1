@@ -265,13 +265,17 @@ function Play-Until-ChooseDeck($tag, $profileId) {
   Check ([W]::Text($gh) -eq "Fruitcraft") "[$tag] game window title"
   Shot "$tag-1-start"
   $seen = $false
+  $reached = "-"
   $deadline = $clock.Elapsed.TotalSeconds + 240
   $nextTap = $clock.Elapsed.TotalSeconds + 14
   while ($clock.Elapsed.TotalSeconds -lt $deadline) {
     Start-Sleep -Milliseconds 700
     if ($eng.HasExited) { Note "[$tag] engine exited"; break }
     $lines = $(if (Test-Path $log) { Get-Content $log -Encoding utf8 | Select-Object -Skip $before } else { @() })
-    if ($lines | Select-String -SimpleMatch "scene=Scenes.ChooseDeck") { $seen = $true; break }
+    # a new account plays the tutorial up to ChooseDeck; an account the server
+    # already knows (profile 1 keeps the engine's own device id) opens on Home
+    $hit = $lines | Select-String -Pattern "scene=Scenes\.(ChooseDeck|Home) " | Select-Object -First 1
+    if ($hit) { $seen = $true; $reached = $hit.Matches[0].Groups[1].Value; break }
     if ($clock.Elapsed.TotalSeconds -ge $nextTap) {
       # tutorial story: tap the middle of the 512x320 content area
       $gh = Main-Window $eng.Id
@@ -284,9 +288,9 @@ function Play-Until-ChooseDeck($tag, $profileId) {
       $nextTap = $clock.Elapsed.TotalSeconds + 5
     }
   }
-  Check $seen "[$tag] game reached Scenes.ChooseDeck"
+  Check $seen "[$tag] game reached its menu (Scenes.$reached)"
   Start-Sleep 6
-  Shot "$tag-2-choosedeck"
+  Shot "$tag-2-menu"
   return $eng
 }
 

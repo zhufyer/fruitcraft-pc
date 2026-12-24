@@ -228,7 +228,8 @@ pub const SUB_MANAGE: &str = "مدیریت";
 pub const SET_GENERAL: &str = "عمومی";
 pub const SET_DEBUG: &str = "دیباگ";
 
-pub const PLAYER_NO_NAME: &str = "هنوز نامی در بازی ندارد";
+pub const PLAYER_NO_NAME: &str = "هنوز بی‌نام";
+pub const NAME_TEMPORARY: &str = "نام موقت";
 pub const PLAYER_NEVER_SYNCED: &str = "این پروفایل هنوز بازی نشده";
 pub const SYNC_NEVER: &str = "بعد از اولین اجرای بازی، اطلاعات حساب اینجا دیده می‌شود.";
 pub const CODE_LABEL: &str = "کد بازیابی حساب";
@@ -241,7 +242,9 @@ pub const EMPTY_NOT_SYNCED: &str =
 pub const ACTIVE_HERO: &str = "فعال";
 
 pub fn synced(text: &str) -> String {
-    format!("آخرین همگام‌سازی با بازی: {}", persian_number(text))
+    // "2026-12-24 17:29:24" -> minutes are enough on the card
+    let short: String = text.chars().take(16).collect();
+    format!("همگام با بازی: {}", persian_number(&short))
 }
 
 pub fn level_value(level: Option<i64>) -> String {
@@ -256,12 +259,7 @@ pub fn player_stats(gold: Option<i64>, nectar: Option<i64>, xp: Option<i64>) -> 
         v.map(|v| persian_number(&v.to_string()))
             .unwrap_or_else(|| "—".into())
     };
-    format!(
-        "سکه {}  ·  نکتار {}  ·  تجربه {}",
-        n(gold),
-        n(nectar),
-        n(xp)
-    )
+    format!("سکه {} · نکتار {} · تجربه {}", n(gold), n(nectar), n(xp))
 }
 
 pub fn achievements(unlocked: i64, total: i64) -> String {
@@ -334,7 +332,7 @@ pub fn info_lines(
     data: &str,
 ) -> Vec<(String, String)> {
     vec![
-        ("لانچر Fruitcraft PC".into(), persian_number(launcher)),
+        ("لانچر Fruitcraft PC".into(), launcher.into()),
         (
             "بازی اصلی (بدون تغییر)".into(),
             "Fruitcraft · TOD Studio · APK v1.10.10760".into(),

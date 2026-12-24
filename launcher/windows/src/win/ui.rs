@@ -58,11 +58,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, MoveWindow, PostMessageW,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowTextW, ShowWindow, TranslateMessage, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, HTCAPTION,
-    HTCLIENT, IDC_ARROW, IDC_HAND, MSG, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_TIMER,
-    WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_EX_RTLREADING, WS_MINIMIZEBOX,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    HTCLIENT, IDC_ARROW, IDC_HAND, MSG, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_ACTIVATE,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
+    WM_SETCURSOR, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
+    WS_EX_RTLREADING, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
 };
 
 const CLASS_NAME: &str = "FruitcraftPcLauncher";
@@ -164,6 +164,8 @@ struct Fonts {
     edit: HFONT,
     /// Console window controls.
     ui: HFONT,
+    /// Latin values (versions, folders): the Persian face draws 0-9 as Persian digits.
+    latin: HFONT,
 }
 
 impl Fonts {
@@ -189,6 +191,7 @@ impl Fonts {
             brand_big: gdi::condensed_font(26, ok),
             edit: gdi::font(((16.0 * scale).round() as i32).max(10), 400, ok),
             ui: gdi::font(14, 500, ok),
+            latin: gdi::make_font("Segoe UI", 13, 400),
         }
     }
 }
@@ -211,6 +214,7 @@ impl Drop for Fonts {
             self.brand_big,
             self.edit,
             self.ui,
+            self.latin,
         ] {
             gdi::delete_font(f);
         }
@@ -286,6 +290,10 @@ struct Ui {
     debug: DebugConfig,
     debug_path: PathBuf,
     intro: Option<Intro>,
+    /// The name box of a just-created profile is being edited: Enter saves the
+    /// name (not Play) and the box gets the focus back when the window is
+    /// activated again.
+    naming: bool,
 }
 
 thread_local! {
@@ -402,6 +410,7 @@ pub fn run(mut ctx: Context) -> i32 {
             debug,
             debug_path,
             intro,
+            naming: false,
         })
     });
     with_ui(|ui| {
@@ -1441,7 +1450,7 @@ impl Ui {
             gdi::text(
                 dc,
                 f.brand_small,
-                "FRUITCRAFT PC",
+                concat!("v", env!("CARGO_PKG_VERSION")),
                 layout::BRAND_SUB,
                 MUTED,
                 DT_RIGHT,
@@ -1655,7 +1664,10 @@ impl Ui {
         let (title, title_color) = match snap {
             Some(s) => match s.player_name() {
                 Some(n) => (n.to_string(), TEXT),
-                None => (strings::PLAYER_NO_NAME.to_string(), SOFT),
+                None => match s.temporary_name() {
+                    Some(t) => (format!("{t} · {}", strings::NAME_TEMPORARY), SOFT),
+                    None => (strings::PLAYER_NO_NAME.to_string(), SOFT),
+                },
             },
             None => (strings::PLAYER_NEVER_SYNCED.to_string(), SOFT),
         };
@@ -2233,7 +2245,7 @@ impl Ui {
             );
             gdi::path_text(
                 dc,
-                f.small,
+                f.latin,
                 val,
                 Rect::new(l.x, l.y, l.w - 252, l.h),
                 TEXT,
@@ -2450,6 +2462,15 @@ impl Ui {
         unsafe { ShowWindow(self.edit, show) };
     }
 
+    fn naming_visible(&self) -> bool {
+        // SAFETY: plain query on our edit control.
+        self.naming
+            && self.phase == Phase::Idle
+            && self.tab == Tab::Account
+            && self.acc == AccSub::Manage
+            && unsafe { IsWindowVisible(self.edit) } != 0
+    }
+
     fn select(&mut self, id: usize) {
         if let Err(e) = self.ctx.settings.save_selected(id) {
             logf!("saving selected profile: {e}");
@@ -2464,6 +2485,7 @@ impl Ui {
     fn set_tab(&mut self, t: Tab) {
         if self.tab != t {
             self.tab = t;
+            self.naming = false;
             logf!("tab {t:?}");
             if t == Tab::Settings {
                 // debug.config may have been edited by hand
@@ -2591,6 +2613,7 @@ impl Ui {
                         self.tab = Tab::Account;
                         self.acc = AccSub::Manage;
                         self.select(id);
+                        self.naming = true;
                         // SAFETY: our edit control.
                         unsafe {
                             SetFocus(self.edit);
@@ -2911,14 +2934,24 @@ impl Ui {
         }
         match key {
             KEY_EDIT_ENTER => {
+                self.naming = false;
                 self.save_name();
                 // SAFETY: our window.
                 unsafe { SetFocus(self.hwnd) };
                 Vec::new()
             }
             KEY_NEW_PROFILE => self.action(Hit::NewProfile),
+            k if k == VK_RETURN && self.naming_visible() => {
+                // focus left the name box (window re-activated): still the name
+                self.naming = false;
+                self.save_name();
+                // SAFETY: our window.
+                unsafe { SetFocus(self.hwnd) };
+                Vec::new()
+            }
             k if k == VK_RETURN => self.action(Hit::Play),
             k if k == VK_ESCAPE => {
+                self.naming = false;
                 // SAFETY: our window.
                 unsafe { SetFocus(self.hwnd) };
                 self.sync_edit();
@@ -3231,7 +3264,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 1
             })
         }),
+        // keep the name box focused across deactivation (Alt+Tab, the game)
+        WM_ACTIVATE => with_ui(|ui| {
+            if (wparam & 0xFFFF) != 0 && ui.naming_visible() {
+                // SAFETY: our edit control.
+                unsafe { SetFocus(ui.edit) };
+                Some(0)
+            } else {
+                None
+            }
+        })
+        .flatten(),
         WM_LBUTTONDOWN => with_ui(|ui| {
+            ui.naming = false;
             if ui.intro.is_some() {
                 ui.skip_intro();
                 return 0;

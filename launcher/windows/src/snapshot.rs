@@ -51,6 +51,14 @@ impl Snapshot {
             .filter(|n| !n.is_empty() && !self.name_temporary && *n != "name not set")
     }
 
+    /// The game's temporary name of a fresh account ("NEWBIE-..."), if any.
+    pub fn temporary_name(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty() && self.name_temporary && *n != "name not set")
+    }
+
     /// Unlocked achievements as 0..=1000.
     pub fn achievement_permille(&self) -> i32 {
         if self.achievements_total <= 0 {

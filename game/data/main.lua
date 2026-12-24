@@ -690,7 +690,10 @@ local function write_snapshot(reason)
     catalog = { cards = next(base) ~= nil, fruits = next(fruits) ~= nil },
   }
   local without_time = json_encode({ snap.player, snap.cards, snap.heroes, snap.achievements, restore })
-  if without_time == last_snapshot then return true end
+  if without_time == last_snapshot then
+    if reason ~= "periodic" then fclog("snapshot", tostring(reason) .. ": unchanged") end
+    return true
+  end
   local text = json_encode(snap)
   local path = folder .. "/profile-snapshot.json"
   local f = io.open(path .. ".tmp", "wb")
