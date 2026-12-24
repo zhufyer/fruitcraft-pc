@@ -8,12 +8,18 @@
       silent uninstall, check everything is gone
    2. setup window: welcome / options pages, install with Enter (default
       folder), installing + finish pages, shortcuts, "launch now"
-   3. launcher: home / account / settings tabs
+   3. launcher: intro (ZHUFYER PLAY title, held longer for the screenshot),
+      home / account / settings (general + debug) / info tabs; the debug
+      console is off by default
    4. Play: the game window must be borderless (no WS_CAPTION), carry an
       icon and reach Scenes.ChooseDeck (tutorial taps); F11 -> large window
-   5. back in the launcher: account tab (recovery code read from the game's
-      settings.txt), a second profile (Ctrl+N) plays as a separate account
-      (own save folder + device id)
+   5. back in the launcher: account card from the game's own data
+      (profile-snapshot.json: name, level, recovery code, achievements,
+      heroes / cards tabs), a second profile (Ctrl+N) plays as a separate
+      account (own save folder + device id)
+   5b. more than 8 profiles (10), debug mode on through debug.config: the
+      debug console opens with the game and shows its requests
+   5c. a 1024 x 768 screen: the launcher fits
    6. uninstall through the registered QuietUninstallString
   Screenshots: <Out>/v<Version>-*.png; results: <Out>/results.txt (PASS/FAIL lines).
 #>
@@ -94,7 +100,13 @@ function Shot($name) {
   Note "shot $name"
 }
 function Main-Window($procId) {
-  foreach ($h in [W]::Top([uint32]$procId)) { if ([W]::Cls($h) -ne "#32770") { return $h } }
+  $all = [W]::Top([uint32]$procId)
+  foreach ($h in $all) { if ([W]::Cls($h) -eq "FruitcraftPcLauncher") { return $h } }
+  foreach ($h in $all) { if ([W]::Cls($h) -ne "#32770" -and [W]::Cls($h) -ne "FruitcraftDebugConsole") { return $h } }
+  return [IntPtr]::Zero
+}
+function Console-Window($procId) {
+  foreach ($h in [W]::Top([uint32]$procId)) { if ([W]::Cls($h) -eq "FruitcraftDebugConsole") { return $h } }
   return [IntPtr]::Zero
 }
 function Front($p) {
@@ -118,6 +130,8 @@ $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 Note "screen $($screen.Width)x$($screen.Height)"
 # the launcher inherits this through setup -> launcher -> engine: scene tracer on
 $env:FRUITCRAFT_DEBUG = "1"
+# hold the intro title long enough for a screenshot
+$env:FRUITCRAFT_INTRO_HOLD_MS = "6000"
 
 # ------------------------------------------------------------------ 1. silent
 $silentDir = "C:\fc-silent-test"
@@ -176,17 +190,30 @@ Check $ok "finish page started the launcher"
 $launcher = Get-Process Fruitcraft -ErrorAction SilentlyContinue | Select-Object -First 1
 
 # ------------------------------------------------------------------ 3. launcher
-Start-Sleep 6
+$debugLog = Join-Path $installDir "fruitcraft-debug.log"
 if ($launcher) {
+  [void](Wait-Until 10 { (Main-Window $launcher.Id) -ne [IntPtr]::Zero })
+  Start-Sleep -Milliseconds 1800
+  Shot "splash"
   $lh = Main-Window $launcher.Id
   Note "launcher window '$([W]::Text($lh))' $(Rect-Text $lh) style 0x$('{0:X8}' -f [W]::GetWindowLong($lh, -16))"
   Check (([W]::GetWindowLong($lh, -16) -band 0x00C00000) -eq 0) "launcher window is borderless"
+  Check ((Console-Window $launcher.Id) -eq [IntPtr]::Zero) "debug console is off by default (no console window)"
+  Check (Test-Path "$installDir\debug.config") "debug.config shipped next to the launcher"
+  $cfg = Get-Content "$installDir\debug.config" -Raw -Encoding utf8
+  Check ($cfg -match "(?m)^enabled = 0") "debug.config: debug mode off by default"
+  Start-Sleep 7   # the intro ends (0.45 s + 6 s hold + 0.9 s)
   Front $launcher
   Shot "launcher-1-home"
   Keys $launcher "^{TAB}"
   Shot "launcher-2-account"
   Keys $launcher "^{TAB}"
   Shot "launcher-3-settings"
+  Keys $launcher "2"
+  Shot "launcher-4-debug-settings"
+  Keys $launcher "1"
+  Keys $launcher "^{TAB}"
+  Shot "launcher-5-info"
   Keys $launcher "^{TAB}"
 }
 
@@ -260,13 +287,31 @@ if ($folder1 -and (Test-Path "$folder1\settings.txt")) {
   $s = Get-Content "$folder1\settings.txt" -Raw
   Check ($s -match '"restoreKey"') "profile 1: settings.txt holds a restoreKey"
 }
+Check (-not (Test-Path $debugLog)) "debug mode off: no debug stream was written"
+$snap1 = $(if ($folder1) { Join-Path $folder1 "profile-snapshot.json" } else { "" })
+if ($snap1 -and (Test-Path $snap1)) {
+  Copy-Item $snap1 (Join-Path $Out "profile1-snapshot.json")
+  $j = Get-Content $snap1 -Raw -Encoding utf8 | ConvertFrom-Json
+  Note ("profile 1 snapshot: name='{0}' temp={1} level={2} xp={3} gold={4} restore_key={5} achievements={6}/{7} cards={8} ({9} kinds) heroes={10} synced={11}" -f `
+    $j.player.name, $j.player.name_is_temporary, $j.player.level, $j.player.xp, $j.player.gold, [bool]$j.restore_key,
+    $j.achievements.unlocked, $j.achievements.total, $j.cards_total, @($j.cards).Count, @($j.heroes).Count, $j.synced_at_text)
+  Check $true "profile 1: the game's own data was captured (profile-snapshot.json)"
+} else {
+  Check $false "profile 1: profile-snapshot.json written by the bootstrap"
+}
 if ($launcher -and -not $launcher.HasExited) {
   Front $launcher
   Keys $launcher "^{TAB}"
-  Shot "launcher-4-account-after-game"
+  Shot "launcher-6-account-card-heroes"
+  Keys $launcher "2"
+  Shot "launcher-7-account-cards"
+  Keys $launcher "3"
+  Shot "launcher-8-account-manage"
+  Keys $launcher "1"
   Keys $launcher "^n"
-  Shot "launcher-5-new-profile"
+  Shot "launcher-9-new-profile"
   Keys $launcher "{ENTER}"   # saves the name (focus is in the name box)
+  Keys $launcher "^{TAB}"
   Keys $launcher "^{TAB}"
   Keys $launcher "^{TAB}"
   $eng2 = Play-Until-ChooseDeck "game-profile2" 2
@@ -278,8 +323,65 @@ if ($launcher -and -not $launcher.HasExited) {
   Check ($info2 -match "fruitcraft-profile-2") "profile 2 has its own save folder"
   Check ($dev1 -and $dev2 -and ($dev1 -ne $dev2)) "profile 2 has its own device id ($dev1 / $dev2)"
   Front $launcher
-  Shot "launcher-6-profile2"
+  Shot "launcher-10-profile2"
+
+  # ---------------------------------------------------------------- 5b. 10 profiles + debug mode
+  for ($i = 3; $i -le 10; $i++) {
+    Keys $launcher "^n"
+    Keys $launcher "{ENTER}"
+  }
+  $ids = @(Get-ChildItem "$settingsDir\profiles" -Directory | Where-Object { Test-Path "$($_.FullName)\profile.txt" })
+  Note "profiles on disk: $($ids.Count) ($(($ids | ForEach-Object Name) -join ','))"
+  Check ($ids.Count -ge 10) "more than 8 profiles: $($ids.Count) created"
+  Front $launcher
+  Shot "launcher-11-ten-profiles"
+  $cfg = Get-Content "$installDir\debug.config" -Raw -Encoding utf8
+  $cfg = $cfg -replace "(?m)^enabled = 0", "enabled = 1" -replace "(?m)^network_bodies = 0", "network_bodies = 1"
+  [IO.File]::WriteAllText("$installDir\debug.config", $cfg, (New-Object System.Text.UTF8Encoding $false))
+  Keys $launcher "^{TAB}"   # account -> settings
+  Keys $launcher "2"
+  Shot "launcher-12-debug-settings-on"
+  Keys $launcher "1"
+  Keys $launcher "^{TAB}"
+  Keys $launcher "^{TAB}"
+  $eng3 = Play-Until-ChooseDeck "game-debug" 10
+  $ch = Console-Window $launcher.Id
+  Note "debug console window: $ch $(if ($ch -ne [IntPtr]::Zero) { Rect-Text $ch })"
+  Check ($ch -ne [IntPtr]::Zero) "debug mode on: the debug console opened with the game"
+  if ($ch -ne [IntPtr]::Zero) { [void][W]::SetForegroundWindow($ch); Start-Sleep 2; Shot "debug-console" }
+  $dl = $(if (Test-Path $debugLog) { Get-Content $debugLog -Encoding utf8 } else { @() })
+  Note "debug stream: $($dl.Count) lines; NET> $(@($dl | Select-String -SimpleMatch '|NET>|').Count), NET< $(@($dl | Select-String -SimpleMatch '|NET<|').Count), SCENE $(@($dl | Select-String -SimpleMatch '|SCENE|').Count), VAL $(@($dl | Select-String -SimpleMatch '|VAL|').Count)"
+  Check (@($dl | Select-String -SimpleMatch '|NET>|').Count -gt 0) "debug stream has the game's requests"
+  Check (@($dl | Select-String -SimpleMatch '|NET<|').Count -gt 0) "debug stream has the server's responses"
+  if (Test-Path $debugLog) { Copy-Item $debugLog $Out }
+  if ($eng3 -and -not $eng3.HasExited) { Stop-Process -Id $eng3.Id -Force; Start-Sleep 6 }
+  Front $launcher
+  Keys $launcher "^{TAB}"
+  Shot "launcher-13-account-after-debug-run"
   Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue
+  $cw = Get-Process Fruitcraft -ErrorAction SilentlyContinue
+  if ($cw) { $cw | Stop-Process -Force }
+}
+
+# ------------------------------------------------------------------ 5c. small screen
+try {
+  Set-DisplayResolution -Width 1024 -Height 768 -Force -ErrorAction Stop
+  Start-Sleep 3
+  $small = [System.Windows.Forms.Screen]::PrimaryScreen
+  Note "screen now $($small.Bounds.Width)x$($small.Bounds.Height), work area $($small.WorkingArea.Width)x$($small.WorkingArea.Height)"
+  $l2 = Start-Process -FilePath "$installDir\Fruitcraft.exe" -ArgumentList "--no-intro" -PassThru
+  [void](Wait-Until 15 { (Main-Window $l2.Id) -ne [IntPtr]::Zero })
+  Start-Sleep 3
+  $h2 = Main-Window $l2.Id
+  $r2 = New-Object W+RECT; [void][W]::GetWindowRect($h2, [ref]$r2)
+  Note "launcher on the small screen: $(Rect-Text $h2)"
+  $wa = $small.WorkingArea
+  Check ($r2.L -ge $wa.Left -and $r2.T -ge $wa.Top -and $r2.R -le $wa.Right -and $r2.B -le $wa.Bottom) "launcher fits a 1024x768 screen"
+  Shot "launcher-14-1024x768"
+  Stop-Process -Id $l2.Id -Force -ErrorAction SilentlyContinue
+  Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction SilentlyContinue
+} catch {
+  Note "small screen test skipped: $_"
 }
 Get-ChildItem $settingsDir -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "{0,8} {1}" -f $_.Length, $_.FullName } |
   Set-Content (Join-Path $Out "launcher-settings-files.txt")

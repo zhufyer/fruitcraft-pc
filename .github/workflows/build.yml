@@ -126,7 +126,7 @@ jobs:
     name: smoke test on Windows (setup, launcher, game)
     needs: windows-package
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:

@@ -1,4 +1,10 @@
+<p align="center">
+  <img src="docs/brand/zhufyer-play-title.png" alt="ZHUFYER PLAY" width="420">
+</p>
+
 # Fruitcraft PC
+
+Published by **ZHUFYER PLAY** · developed by **ZHUFYER DEV**.
 
 Portable **Windows** and **Linux** builds of the mobile game **Fruitcraft**
 (v1.10.10760, from the official APK, MD5 `37780547e4172a1905a5abbfcdea0f04`),
@@ -31,10 +37,18 @@ cd Fruitcraft && ./Fruitcraft
 
 ### لانچر (ویندوز، ۰٫۲٫۲)
 
-* پنجرهٔ تیره و بی‌حاشیه با هنر خود بازی و فونت وزیرمتن؛ پروفایل‌ها در ستون سمت راست،
-  زبانه‌های «خانه»، «حساب» و «تنظیمات»، و دکمهٔ بزرگ «بازی» (یا Enter).
+* ظاهر تازه به سبک **ZHUFYER PLAY** (زمینهٔ تیره، سبز #16C45F، برچسب‌های زاویه‌دار)؛
+  در شروع، لوگوی ZHUFYER PLAY وسط صفحه ظاهر می‌شود و بعد به بالای لانچر می‌رود (با کلیک رد می‌شود).
+* پنجرهٔ بی‌حاشیه با هنر خود بازی و فونت وزیرمتن؛ پروفایل‌ها در ستون سمت راست،
+  زبانه‌های «خانه»، «حساب»، «تنظیمات» و «درباره»، و دکمهٔ بزرگ «بازی» (یا Enter).
+  روی صفحه‌های کوچک (۱۰۲۴×۷۶۸) هم کامل جا می‌شود.
 * **هر پروفایل یک حساب جدای بازی است** (پوشهٔ ذخیره و شناسهٔ دستگاه جدا). «+ پروفایل تازه»
-  (یا Ctrl+N) یعنی حساب تازه. تا هشت پروفایل.
+  (یا Ctrl+N) یعنی حساب تازه. **تعداد پروفایل‌ها محدودیت ندارد** (ستون پروفایل‌ها اسکرول می‌شود).
+* **کارت حساب هر پروفایل** (از داده‌های خود بازی، بدون تغییر بازی): نام بازیکن، سطح، کد بازیابی،
+  نوار پیشرفت دستاوردها، زمان آخرین همگام‌سازی، و صفحه‌های «قهرمان‌ها» و «کارت‌ها».
+* **حالت دیباگ** (پیش‌فرض خاموش): فایل `debug.config` کنار لانچر یا «تنظیمات ← دیباگ»؛
+  کنسول زندهٔ درخواست‌ها، پاسخ‌ها، تغییر مقدارها و صحنه‌ها با جستجو، توقف، کپی و ذخیره.
+  اطلاعات حساس پوشانده می‌شود.
 * زبانهٔ «حساب»: تغییر نام، **کد بازیابی حساب** (از فایل خود بازی خوانده می‌شود) و
   شناسهٔ دستگاه با دکمهٔ «کپی»، باز کردن پوشهٔ ذخیره، **پشتیبان‌گیری** در یک فایل
   `*.fcbackup` و **بازیابی** آن در یک پروفایل تازه (روی همین یا کامپیوتر دیگر)، حذف پروفایل
@@ -83,9 +97,29 @@ game window under Wine).
 
 ### What the launchers do
 
-* Windows (0.2.2): a borderless dark launcher window, right-to-left Persian
-  UI with the game's own art and logo and the Vazirmatn font: profiles sidebar,
-  Home / Account / Settings tabs, a big Play button.
+* Windows (0.2.2): a borderless launcher window in the **ZHUFYER PLAY** brand
+  style (dark `#0A0C19`, green `#16C45F`, bold condensed display words, angled
+  tags), right-to-left Persian UI with the game's own art and the Vazirmatn
+  font: scrolling profiles sidebar (no limit on profiles), Home / Account /
+  Settings / Info tabs, a big angled Play button. It opens with a short intro
+  (the ZHUFYER PLAY title fades in, then slides into the header while the
+  launcher fades in; click to skip) and scales down to fit small screens
+  (1024 x 768).
+* **Account card** (Windows): per profile, the player's name, level, recovery
+  code, achievements progress and the heroes / cards the account owns, read
+  from the game's own data: the bootstrap writes `profile-snapshot.json` into
+  the profile's save folder from the game's parsed player after each
+  `player/load` and on scene changes (the original bytecode is untouched;
+  names and icons come from the game's own `Data.BaseCards` /
+  `Data.BaseFruits` and fruit images). "Last synced" shows when the game last
+  wrote it.
+* **Debug mode** (off by default): `debug.config` next to `Fruitcraft.exe`
+  (commented in Persian and English; also editable in Settings → Debug):
+  `enabled`, `console`, `network`, `network_bodies`, `values`, `scenes`,
+  `errors`, `print`, `log_to_file`, `verbose`, `mask_secrets`. When on, the
+  launcher opens a debug console with the game's live requests, responses,
+  value and scene changes and errors (filter, pause, clear, copy, save),
+  streamed by the bootstrap into `fruitcraft-debug.log`. Secrets are masked.
 * **Every profile is a separate game account** (Windows): the bootstrap gives
   profile N its own save folder (`Documents\fruitcraft-profile-N`, profile 1
   keeps the plain folder of older versions) - every engine call that names the
@@ -125,7 +159,8 @@ Settings and data:
 | profiles, last profile | `%APPDATA%\Fruitcraft\profiles\pN\profile.txt`, `lastprofile.txt` | `~/.local/share/Fruitcraft/profiles/pN/`, `last.txt` |
 | server choice | `%APPDATA%\Fruitcraft\server.txt` | `~/.config/fruitcraft/server.txt` |
 | graphics, window mode | `%APPDATA%\Fruitcraft\graphics.txt`, `window.txt` | - |
-| account info from the game | `%APPDATA%\Fruitcraft\profiles\pN\game.txt` | - |
+| account info from the game | `%APPDATA%\Fruitcraft\profiles\pN\game.txt`, `<save folder>\profile-snapshot.json` | - |
+| debug mode | `debug.config` next to `Fruitcraft.exe`; stream `fruitcraft-debug.log` in the logs folder | `game/debug.config` (log file only) |
 | install (setup.exe) | `%LOCALAPPDATA%\Programs\Fruitcraft PC\`, `HKCU\…\Uninstall\FruitcraftPC` | - |
 | logs | next to `Fruitcraft.exe`, else `%LOCALAPPDATA%\Fruitcraft\logs` | next to `fruitcraft.py`, else `~/.local/state/fruitcraft` |
 
@@ -134,6 +169,7 @@ Settings and data:
 ```
 Fruitcraft/                       (Windows zip)
 ├── Fruitcraft.exe                launcher (Rust, launcher/windows)
+├── debug.config                  debug-mode switches (off by default, commented FA/EN)
 ├── engine/                       Solar2D 2026.3738 runtime
 │   ├── Corona.Shell.exe, CoronaLabs.Corona.Native.dll, lua.dll, …
 │   └── Resources/

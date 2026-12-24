@@ -11,10 +11,13 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
     AddFontMemResourceEx, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC,
-    DeleteObject, DrawTextW, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS,
-    DT_END_ELLIPSIS, DT_NOPREFIX, DT_PATH_ELLIPSIS, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, FF_DONTCARE, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, TRANSPARENT,
+    DeleteObject, DrawTextW, GdiAlphaBlend, GetDC, GetTextFaceW, ReleaseDC, SelectObject,
+    SetBkMode, SetBrushOrgEx, SetGraphicsMode, SetStretchBltMode, SetTextColor, SetWorldTransform,
+    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_NOPREFIX,
+    DT_PATH_ELLIPSIS, DT_RTLREADING, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FF_DONTCARE,
+    GM_ADVANCED, HALFTONE, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, SRCCOPY, TRANSPARENT,
+    XFORM,
 };
 
 pub use windows_sys::Win32::Graphics::Gdi::{DT_CENTER, DT_LEFT, DT_RIGHT};
@@ -92,6 +95,41 @@ pub fn make_font(face: &str, px: i32, weight: i32) -> HFONT {
     }
 }
 
+/// The face name GDI really picked for a font (it substitutes silently).
+#[allow(dead_code)]
+pub fn face_of(font: HFONT) -> String {
+    // SAFETY: screen DC borrowed and released; buffer sized for the call.
+    unsafe {
+        let dc = GetDC(std::ptr::null_mut());
+        let old = SelectObject(dc, font as HGDIOBJ);
+        let mut buf = [0u16; 64];
+        let n = GetTextFaceW(dc, buf.len() as i32, buf.as_mut_ptr());
+        SelectObject(dc, old);
+        ReleaseDC(std::ptr::null_mut(), dc);
+        String::from_utf16_lossy(&buf[..(n.max(1) - 1).max(0) as usize])
+    }
+}
+
+/// Bold condensed Latin display face for the brand headings ("PLAY",
+/// "PROFILES", ...): Bahnschrift's condensed cut (Windows 10+), else Impact,
+/// else the embedded Vazirmatn ExtraBold.
+#[allow(dead_code)]
+pub fn condensed_font(px: i32, loaded: bool) -> HFONT {
+    for (face, weight) in [
+        ("Bahnschrift SemiBold Condensed", 600),
+        ("Bahnschrift Condensed", 700),
+        ("Bahnschrift", 700),
+        ("Impact", 400),
+    ] {
+        let f = make_font(face, px, weight);
+        if face_of(f).eq_ignore_ascii_case(face) {
+            return f;
+        }
+        delete_font(f);
+    }
+    font(px, 800, loaded)
+}
+
 pub fn delete_font(f: HFONT) {
     if !f.is_null() {
         // SAFETY: a font we created and no longer select anywhere.
@@ -166,6 +204,57 @@ impl Canvas {
         assert_eq!(img.px.len(), (self.w * self.h) as usize);
         // SAFETY: the DIB holds exactly w*h 32-bit pixels.
         unsafe { std::ptr::copy_nonoverlapping(img.px.as_ptr(), self.bits, img.px.len()) };
+    }
+}
+
+impl Canvas {
+    /// Copies `src` scaled to this canvas's size (smooth).
+    #[allow(dead_code)]
+    pub fn stretch_from(&mut self, src: &Canvas) {
+        // SAFETY: both are valid memory DCs.
+        unsafe {
+            SetStretchBltMode(self.dc, HALFTONE as _);
+            SetBrushOrgEx(self.dc, 0, 0, std::ptr::null_mut());
+            StretchBlt(
+                self.dc, 0, 0, self.w, self.h, src.dc, 0, 0, src.w, src.h, SRCCOPY,
+            );
+        }
+    }
+
+    /// Blends `src` (premultiplied alpha) over this canvas, scaled to cover it.
+    #[allow(dead_code)]
+    pub fn alpha_blend_from(&mut self, src: &Canvas) {
+        let bf = BLENDFUNCTION {
+            BlendOp: 0, // AC_SRC_OVER
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1, // AC_SRC_ALPHA
+        };
+        // SAFETY: both are valid memory DCs with 32-bit DIBs.
+        unsafe {
+            GdiAlphaBlend(
+                self.dc, 0, 0, self.w, self.h, src.dc, 0, 0, src.w, src.h, bf,
+            );
+        }
+    }
+}
+
+/// Scales everything drawn on `dc` afterwards by `s` (text stays sharp: it
+/// is rasterised at the final size). `s == 1.0` resets.
+#[allow(dead_code)]
+pub fn set_scale(dc: HDC, s: f32) {
+    let xf = XFORM {
+        eM11: s,
+        eM12: 0.0,
+        eM21: 0.0,
+        eM22: s,
+        eDx: 0.0,
+        eDy: 0.0,
+    };
+    // SAFETY: plain DC state changes.
+    unsafe {
+        SetGraphicsMode(dc, GM_ADVANCED as _);
+        SetWorldTransform(dc, &xf);
     }
 }
 

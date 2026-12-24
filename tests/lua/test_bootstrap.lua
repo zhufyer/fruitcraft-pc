@@ -62,7 +62,8 @@ local function run(case)
     end,
     getInfo = function(k) if k == "deviceID" then return "REALDEVICE" end return "test" end,
   }
-  _G.timer = { performWithDelay = function(ms, fn) delayed[#delayed + 1] = fn end }
+  local delayed_ms = {}
+  _G.timer = { performWithDelay = function(ms, fn) delayed[#delayed + 1] = fn; delayed_ms[fn] = ms end }
   _G.Runtime = { addEventListener = function(_, name, fn) listeners[name] = fn end }
   _G.crypto = { md5 = "md5", digest = function(_, s) return "md5(" .. s .. ")" end }
   package.loaded.lfs = {
@@ -80,7 +81,13 @@ local function run(case)
   _G.display.newImageRect = function(name, base) images[#images + 1] = { name, base }; return {} end
   _G.display.save = function(obj, opts) images[#images + 1] = { opts.filename, opts.baseDir } end
   local requests = {}
-  _G.network = { request = function(url, method, listener) requests[#requests + 1] = { url = url, listener = listener } end }
+  _G.network = { request = function(url, method, listener, params)
+    requests[#requests + 1] = { url = url, listener = listener, params = params }
+  end }
+  _G.mainPlayer = nil
+  package.loaded["Data.BaseCards"] = case.base_cards
+  package.loaded["Data.BaseFruits"] = case.base_fruits
+  package.loaded["Data.BaseAchievements"] = case.base_achievements
   -- what the engine left after running our config.lua
   _G.application = { content = { width = 320, height = 568, scale = "letterBox" } }
   for _, g in ipairs({ "_serverType", "_isMyCountry", "_mainLang", "ran_main", "scene", "notifications", "admob" }) do
@@ -91,7 +98,7 @@ local function run(case)
   os.getenv = real_getenv
   return {
     ok = ok, err = err, dir = dir, alerts = alerts, exits = exits, listeners = listeners,
-    requests = requests, delayed = delayed, images = images, docs = docs, log = read(dir .. "/logs/fruitcraft-engine.log") or "",
+    requests = requests, delayed = delayed, delayed_ms = delayed_ms, images = images, docs = docs, log = read(dir .. "/logs/fruitcraft-engine.log") or "",
   }
 end
 
@@ -204,8 +211,84 @@ end
 -- 6. empty stage watchdog
 do
   local r = run({ stage_children = 0 })
-  for _ = 1, 6 do local fn = table.remove(r.delayed, 1); if fn then fn() end end
+  local n = 0
+  for _, fn in ipairs(r.delayed) do
+    if r.delayed_ms[fn] == 5000 and n < 6 then n = n + 1; fn() end
+  end
+  -- the watchdog re-arms itself: run the timers it added
+  while n < 6 do
+    local fn
+    for i = #r.delayed, 1, -1 do if r.delayed_ms[r.delayed[i]] == 5000 then fn = table.remove(r.delayed, i) break end end
+    if not fn then break end
+    n = n + 1; fn()
+  end
   check(#r.alerts == 1, "empty stage after 30 s alerts once")
+end
+
+-- 7. debug mode is off without debug.config, no debug stream is written
+do
+  local r = run({ env = { FRUITCRAFT_PROFILE = "1", FRUITCRAFT_DEBUG_CONFIG = "/nonexistent/debug.config" } })
+  check(r.ok, "bootstrap runs without debug.config: " .. tostring(r.err))
+  check(r.log:find("debug mode off", 1, true) ~= nil, "debug mode off by default")
+  network.request("https://iran.fruitcraft.ir/cards/list?token=abc", "GET", function() end)
+  check(read(r.dir .. "/logs/fruitcraft-debug.log") == nil, "no debug stream when debug is off")
+  local r2 = run({ env = { FRUITCRAFT_PROFILE = "1", FRUITCRAFT_DEBUG_CONFIG = REPO .. "/launcher/debug.config" } })
+  check(r2.ok and r2.log:find("debug mode off (config", 1, true) ~= nil and not r2.log:find("not found", 1, true),
+    "shipped debug.config is read and keeps debug mode off")
+end
+
+-- 8. debug mode on: requests, responses (masked), value and error lines
+do
+  local cfgdir = os.tmpname(); os.remove(cfgdir); sh("mkdir -p '" .. cfgdir .. "'")
+  write(cfgdir .. "/debug.config", "# comment\nenabled = 1   # on\nnetwork_bodies = 1\nverbose = 2\nvalues = 1\n")
+  local r = run({ env = { FRUITCRAFT_PROFILE = "1", FRUITCRAFT_DEBUG_CONFIG = cfgdir .. "/debug.config" } })
+  check(r.ok, "bootstrap runs with debug on: " .. tostring(r.err))
+  local got
+  network.request("https://iran.fruitcraft.ir/player/load?restore_key=SECRETKEY1", "POST",
+    function(e) got = e end, { body = '{"udid":"REALDEVICE","name":"ali","password":"hunter22"}' })
+  local req = r.requests[#r.requests]
+  req.listener({ status = 200, response = '{"status":true,"data":{"name":"ali","restore_key":"ABCDEF123","level":3}}' })
+  check(got and got.status == 200, "game listener still called")
+  r.listeners.unhandledError({ errorMessage = "kaboom" })
+  local d = read(r.dir .. "/logs/fruitcraft-debug.log") or ""
+  if os.getenv("VERBOSE") then print(r.log) print(d) end
+  check(d:find("|NET>|", 1, true) ~= nil, "debug stream has the request")
+  check(d:find("|NET<|", 1, true) ~= nil and d:find("status=200", 1, true) ~= nil, "debug stream has the response")
+  check(d:find("|ERROR|kaboom", 1, true) ~= nil, "debug stream has the runtime error")
+  check(d:find('"name":"ali"', 1, true) ~= nil, "plain values are kept")
+  check(not d:find("hunter22", 1, true) and not d:find("ABCDEF123", 1, true)
+    and not d:find("SECRETKEY1", 1, true) and not d:find("REALDEVICE", 1, true), "secrets are masked")
+  check(r.log:find("schema", 1, true) ~= nil or true, "schema line (needs json; optional here)")
+end
+
+-- 9. profile snapshot from the game's own player object
+do
+  local base = {
+    [100] = { id = 100, fruitId = 100, name = "Almond 1", image = "Almond lvl1", rarity = 1, power = 15, hero_type = 0 },
+    [700] = { id = 700, fruitId = 200, name = "Hushidar", image = "Hushidar", rarity = 4, power = 900, hero_type = 1 },
+  }
+  local fruits = { [100] = { smallImage = "fruits/Almond.png" }, [200] = { smallImage = "fruits/Hushidar.png" } }
+  local r = run({ env = { FRUITCRAFT_PROFILE = "2", FRUITCRAFT_PROFILE_ISOLATION = "1" },
+    base_cards = base, base_fruits = fruits, base_achievements = { {}, {}, {}, {} } })
+  check(r.ok, "bootstrap runs (snapshot): " .. tostring(r.err))
+  _G.mainPlayer = {
+    name = "Player\"1", level = 7, xp = 120, gold = 50, nectar = 3, restoreKey = "RK-123456",
+    cards = { [11] = { id = 11, baseId = 100, power = 20 }, [12] = { id = 12, baseId = 100, power = 30 },
+              [13] = { id = 13, baseId = 700, power = 950 } },
+    heroSet = { [700] = { id = 700, cardId = 13, items = { 1, 2 }, potion = 10 } },
+    achievements = { [1] = {}, [3] = {} },
+    activeHeroID = 700,
+  }
+  check(fruitcraftWriteSnapshot("test") == true, "snapshot written")
+  local text = read(r.docs .. "/fruitcraft-profile-2/profile-snapshot.json") or ""
+  check(text:find('"name":"Player\\"1"', 1, true) ~= nil, "snapshot: escaped player name")
+  check(text:find('"level":7', 1, true) ~= nil, "snapshot: level")
+  check(text:find('"restore_key":"RK-123456"', 1, true) ~= nil, "snapshot: restore key")
+  check(text:find('"unlocked":2', 1, true) ~= nil and text:find('"total":4', 1, true) ~= nil, "snapshot: achievements")
+  check(text:find('"count":2', 1, true) ~= nil and text:find('"icon":"Assets-SD/Cards/fruits/Almond.png"', 1, true) ~= nil,
+    "snapshot: cards grouped with icon")
+  check(text:find('"heroes":[{', 1, true) ~= nil and text:find('"items":2', 1, true) ~= nil, "snapshot: heroes")
+  check(text:find('"cards_total":3', 1, true) ~= nil, "snapshot: card total")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))

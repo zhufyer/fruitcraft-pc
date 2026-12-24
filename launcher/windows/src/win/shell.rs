@@ -46,6 +46,25 @@ pub fn copy_text(owner: HWND, text: &str) -> bool {
     }
 }
 
+/// Opens a text file in Notepad (debug.config).
+pub fn edit_text(path: &Path) {
+    let verb = wide("open");
+    let app = wide("notepad.exe");
+    let p = wide(&format!("\"{}\"", path.display()));
+    // SAFETY: NUL-terminated strings that outlive the call.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            app.as_ptr(),
+            p.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    logf!("notepad {} -> {}", path.display(), r as isize);
+}
+
 /// Opens a folder in Explorer.
 pub fn open(path: &Path) {
     let verb = wide("open");
@@ -64,21 +83,47 @@ pub fn open(path: &Path) {
     logf!("open {} -> {}", path.display(), r as isize);
 }
 
-fn filter() -> Vec<u16> {
-    let mut f: Vec<u16> = strings::BACKUP_FILTER_NAME.encode_utf16().collect();
+fn filter(name: &str, ext: &str) -> Vec<u16> {
+    let mut f: Vec<u16> = name.encode_utf16().collect();
     f.push(0);
-    f.extend("*.fcbackup".encode_utf16());
+    f.extend(format!("*.{ext}").encode_utf16());
     f.extend([0, 0]);
     f
 }
 
 fn dialog(owner: HWND, save: bool, suggested: &str) -> Option<PathBuf> {
+    dialog_for(
+        owner,
+        save,
+        suggested,
+        strings::BACKUP_FILTER_NAME,
+        "fcbackup",
+    )
+}
+
+/// Save dialog for any file type (the debug console saves `.log` files).
+pub fn save_file_dialog_for(
+    owner: HWND,
+    suggested: &str,
+    name: &str,
+    ext: &str,
+) -> Option<PathBuf> {
+    dialog_for(owner, true, suggested, name, ext)
+}
+
+fn dialog_for(
+    owner: HWND,
+    save: bool,
+    suggested: &str,
+    name: &str,
+    ext_name: &str,
+) -> Option<PathBuf> {
     let mut buf = vec![0u16; 1024];
     for (i, c) in suggested.encode_utf16().take(1000).enumerate() {
         buf[i] = c;
     }
-    let filter = filter();
-    let ext = wide("fcbackup");
+    let filter = filter(name, ext_name);
+    let ext = wide(ext_name);
     // SAFETY: zeroed POD, then the fields the dialog needs; all buffers
     // outlive the modal call.
     unsafe {

@@ -43,16 +43,21 @@ const LEFT_W: i32 = 300;
 const X0: i32 = 340;
 const CW: i32 = 500;
 
-const BG: u32 = 0x121419;
-const PANEL: u32 = 0x0B0C10;
-const CARD: u32 = 0x1A1D24;
-const BORDER: u32 = 0x2A2E37;
+const BG: u32 = 0x0D1020;
+const PANEL: u32 = 0x0A0C19;
+const CARD: u32 = 0x141A30;
+const BORDER: u32 = 0x232A45;
 const TEXT: u32 = 0xF3F4F7;
-const MUTED: u32 = 0x9098A6;
-const DIM: u32 = 0x5F6673;
-const ACCENT: u32 = 0xEB3A51;
-const ACCENT_TOP: u32 = 0xFF5468;
-const ACCENT_BOTTOM: u32 = 0xD42640;
+const MUTED: u32 = 0x8A93AD;
+const DIM: u32 = 0x5B6380;
+/// ZHUFYER PLAY green (brand kit: #0A0C19 + #16C45F).
+const ACCENT: u32 = 0x16C45F;
+const ACCENT_TOP: u32 = 0x2FDA78;
+const ACCENT_BOTTOM: u32 = 0x0FA94F;
+/// Text on the green buttons and tags.
+const ON_GREEN: u32 = 0x0A0C19;
+const DEV_BLUE: u32 = 0x38BDF8;
+const PLAY_TITLE: &[u8] = include_bytes!("../res/brand/zhufyer-play-title.png");
 
 const WM_DONE: u32 = WM_APP + 1;
 const WM_KEY: u32 = WM_APP + 2;
@@ -221,6 +226,18 @@ fn build_left() -> Image {
     if let Ok(logo) = art::load_png_bytes(LOGO) {
         let l = art::fit_into(&logo, 236, 66);
         art::draw_over(&mut img, &l, (LEFT_W - l.w) / 2, 40);
+    }
+    // publisher: ZHUFYER PLAY title above the footer, a green angled accent on top
+    art::fill_parallelogram(
+        &mut img,
+        Rect::new(LEFT_W - 28 - 120, 0, 120, 4),
+        4,
+        ACCENT,
+        255,
+    );
+    if let Ok(t) = art::load_png_bytes(PLAY_TITLE) {
+        let t = art::fit_into(&t, 170, 32);
+        art::draw_over(&mut img, &t, LEFT_W - 28 - t.w, H - 86);
     }
     img
 }
@@ -484,14 +501,13 @@ impl Ui {
         let cur = page.step();
         for i in 0..4 {
             let s = step(i);
-            let dot = Rect::new(s.right() - 24, s.y + 5, 24, 24);
+            let dot = Rect::new(s.right() - 30, s.y + 5, 30, 24);
             if i == cur {
-                art::fill_round_rect(f, dot, 12, ACCENT, 255);
+                art::fill_parallelogram(f, dot, 7, ACCENT, 255);
             } else if i < cur {
-                art::fill_round_rect(f, dot, 12, 0x3A2328, 255);
-                art::stroke_round_rect(f, dot, 12, 2, ACCENT, 200);
+                art::fill_parallelogram(f, dot, 7, 0x0C3A24, 255);
             } else {
-                art::stroke_round_rect(f, dot, 12, 2, 0x8A909C, 200);
+                art::fill_parallelogram(f, dot, 7, 0x1A2038, 255);
             }
         }
         let hot = |h: Hit| hover == Some(h) || pressed == Some(h);
@@ -502,7 +518,7 @@ impl Ui {
                 art::fill_round_rect(f, r, 12, CARD, 255);
                 art::stroke_round_rect(f, r, 12, 1, BORDER, 255);
                 let dot = Rect::new(r.right() - 26, r.y + 17, 8, 8);
-                art::fill_round_rect(f, dot, 4, if i == 2 { 0x6C7CF0 } else { ACCENT }, 255);
+                art::fill_round_rect(f, dot, 4, if i == 2 { DEV_BLUE } else { ACCENT }, 255);
             }
         }
         if page == Page::Options {
@@ -540,50 +556,34 @@ impl Ui {
         }
         if has(Hit::Change) {
             let r = CHANGE;
-            art::fill_round_rect(
+            art::fill_parallelogram(
                 f,
                 r,
                 10,
-                if hot(Hit::Change) { 0x2B303B } else { 0x1F232B },
+                if hot(Hit::Change) { 0x2A3356 } else { 0x1A2038 },
                 255,
             );
-            art::stroke_round_rect(f, r, 10, 1, BORDER, 255);
         }
         if has(Hit::Secondary) {
             let r = SECONDARY;
-            art::fill_round_rect(
+            let h = hot(Hit::Secondary);
+            art::fill_parallelogram(f, r, 10, if h { 0x2A3356 } else { 0x1A2038 }, 255);
+            art::fill_parallelogram(
                 f,
-                r,
-                10,
-                if hot(Hit::Secondary) {
-                    0x2B303B
-                } else {
-                    0x1F232B
-                },
-                255,
-            );
-            art::stroke_round_rect(
-                f,
-                r,
-                10,
-                1,
-                if hot(Hit::Secondary) {
-                    0x4A5160
-                } else {
-                    BORDER
-                },
+                Rect::new(r.x, r.bottom() - 2, r.w - 2, 2),
+                2,
+                if h { ACCENT } else { BORDER },
                 255,
             );
         }
         if has(Hit::Primary) {
             let r = PRIMARY;
-            art::shadow(f, r, 10, 80);
             let (t, b) = if hot(Hit::Primary) {
-                (0xFF6A7C, 0xE23048)
+                (0x45E58A, ACCENT)
             } else {
                 (ACCENT_TOP, ACCENT_BOTTOM)
             };
-            art::fill_round_rect_v(f, r, 10, t, b, 255);
+            art::fill_parallelogram_v(f, r, 10, t, b, 255);
         }
     }
 
@@ -611,9 +611,9 @@ impl Ui {
         let cur = self.page.step();
         for (i, label) in strings::STEPS.iter().enumerate() {
             let s = step(i);
-            let dot = Rect::new(s.right() - 24, s.y + 5, 24, 24);
+            let dot = Rect::new(s.right() - 30, s.y + 5, 30, 24);
             let num = strings::persian_digits(i as u64 + 1);
-            let c = if i == cur { 0xFFFFFF } else { 0xB8BEC9 };
+            let c = if i == cur { ON_GREEN } else { 0xB8BEC9 };
             gdi::text(dc, f.small, &num, dot, c, DT_CENTER);
             let lc = if i == cur {
                 TEXT
@@ -674,7 +674,7 @@ impl Ui {
                     );
                 }
                 gdi::paragraph(dc, f.small, strings::FOOTNOTE, FOOTNOTE, DIM, DT_RIGHT);
-                button(PRIMARY, strings::BTN_INSTALL, 0xFFFFFF);
+                button(PRIMARY, strings::BTN_INSTALL, ON_GREEN);
                 button(SECONDARY, strings::BTN_OPTIONS, TEXT);
             }
             Page::Options => {
@@ -723,7 +723,7 @@ impl Ui {
                     MUTED,
                     DT_RIGHT,
                 );
-                button(PRIMARY, strings::BTN_INSTALL, 0xFFFFFF);
+                button(PRIMARY, strings::BTN_INSTALL, ON_GREEN);
                 button(SECONDARY, strings::BTN_BACK, TEXT);
             }
             Page::Installing | Page::Uninstalling => {
@@ -763,7 +763,7 @@ impl Ui {
                     TEXT,
                     DT_RIGHT,
                 );
-                button(PRIMARY, strings::BTN_FINISH, 0xFFFFFF);
+                button(PRIMARY, strings::BTN_FINISH, ON_GREEN);
             }
             Page::Error(e) | Page::UninstallError(e) => {
                 let t = if matches!(self.page, Page::Error(_)) {
@@ -780,7 +780,7 @@ impl Ui {
                     0xFF9AA6,
                     DT_RIGHT,
                 );
-                button(PRIMARY, strings::BTN_CLOSE, 0xFFFFFF);
+                button(PRIMARY, strings::BTN_CLOSE, ON_GREEN);
                 if self.package.is_some() && matches!(self.page, Page::Error(_)) {
                     button(SECONDARY, strings::BTN_BACK, TEXT);
                 }
@@ -803,7 +803,7 @@ impl Ui {
                     TEXT,
                     DT_LEFT,
                 );
-                button(PRIMARY, strings::BTN_REMOVE, 0xFFFFFF);
+                button(PRIMARY, strings::BTN_REMOVE, ON_GREEN);
                 button(SECONDARY, strings::BTN_CANCEL, TEXT);
             }
             Page::UninstallDone => {
@@ -823,7 +823,7 @@ impl Ui {
                     MUTED,
                     DT_RIGHT,
                 );
-                button(PRIMARY, strings::BTN_CLOSE, 0xFFFFFF);
+                button(PRIMARY, strings::BTN_CLOSE, ON_GREEN);
             }
         }
     }

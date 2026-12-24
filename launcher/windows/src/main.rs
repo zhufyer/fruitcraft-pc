@@ -21,14 +21,18 @@
 
 mod account;
 mod art;
+mod debugcfg;
+mod debuglog;
 mod geom;
 mod graphics;
+mod json;
 mod layout;
 mod log;
 mod paths;
 mod placement;
 mod server;
 mod settings;
+mod snapshot;
 mod strings;
 
 #[cfg(windows)]

@@ -1,15 +1,62 @@
 # Changelog
 
-## v0.2.2 - new launcher, accounts per profile, borderless game, installer
+## v0.2.2 - ZHUFYER PLAY launcher, account card, debug mode, accounts per profile, borderless game, installer
+
+Unreleased (branch `v0.2.2`).
+
+**Brand (ZHUFYER PLAY publisher, ZHUFYER DEV developer)**
+* Launcher and installer redrawn in the brand-kit style: dark `#0A0C19` base,
+  green `#16C45F` accent, bold condensed upper-case display words
+  (Bahnschrift Condensed, Impact fallback), angled "tag" shapes like the
+  PLAY / DEV badges for buttons, tabs, segments and labels. The game's own
+  Fruitcraft art stays on the home page and in the installer's side panel.
+* Start-up: one continuous transition in the launcher window: the ZHUFYER
+  PLAY title fades in centred and holds (~1 s), then slides up and shrinks
+  into its place in the header while the launcher fades in under it
+  (~2.3 s in all; a click or a key skips it).
+* New «درباره» (Info) tab: ZHUFYER PLAY (publisher) and ZHUFYER DEV
+  (developer) logos, launcher / game / engine versions, install and data
+  folders. README uses the brand titles.
 
 **Launcher (Windows)**
-* Redesigned: borderless dark window (rounded corners on Windows 11), right
-  to left, the game's own splash art and logo, Vazirmatn font (OFL, embedded).
-  Profiles sidebar, tabs «خانه / حساب / تنظیمات», big «بازی» button, news and
-  version info, segmented settings. Keyboard: Enter play, Ctrl+Tab tabs,
-  Up/Down profiles, Ctrl+N new profile.
-* Up to eight profiles; ids are never reused, so a new profile is always a
-  new game account.
+* Borderless dark window, right to left, Vazirmatn font (OFL, embedded).
+  Tabs «خانه / حساب / تنظیمات / درباره», big angled «بازی» button.
+  Keyboard: Enter play, Ctrl+Tab tabs, 1-3 sub-pages, Up/Down profiles,
+  PageUp/PageDown scroll, Ctrl+N new profile.
+* Fits small screens: drawn at 1000 x 640 and scaled to the work area
+  (1024 x 768 with a task bar shows everything; text stays sharp).
+* **No limit on profiles** (0.2.1: eight). The sidebar scrolls (mouse wheel,
+  thin scroll bar); create, rename and delete freely. Ids are never reused,
+  so a new profile is always a new game account.
+* **Account card per profile, read from the game itself** (nothing in the
+  game is changed): player name, level, gold / nectar / xp, recovery code
+  (copy), achievements progress bar (unlocked of total), "last synced"
+  time, and the «قهرمان‌ها» (heroes) and «کارت‌ها» (cards) pages listing what
+  the account owns with the game's own fruit icons and names (count and
+  power per card kind; the active hero is marked). Empty state until the
+  profile has been played. The bootstrap writes `profile-snapshot.json` into
+  the profile's save folder from the game's parsed player (`_G.mainPlayer`)
+  after every `player/load` answer and on scene changes; names / icons come
+  from the game's `Data.BaseCards` / `Data.BaseFruits`.
+* «مدیریت» (manage) page: rename, device id, save folder, backup / restore /
+  delete (as in 0.2.1).
+
+**Debug mode (off by default)**
+* `debug.config` next to the launcher files, commented in Persian and English:
+  `enabled` (master), `console`, `network`, `network_bodies`, `values`,
+  `scenes`, `errors`, `print`, `log_to_file`, `verbose` (0-3), `mask_secrets`.
+* Settings → «دیباگ» mirrors it (master switch, nine switches, detail level,
+  open console, edit the file in Notepad, logs folder) and edits the file in
+  place, keeping its comments.
+* Debug console window (stays open while the game runs): live requests and
+  responses (status, size, bodies by detail level), player value changes
+  (gold, level, xp, name, cards, …), scene / overlay changes, runtime errors,
+  the game's `print` output; search filter (`net< -png`), pause / resume,
+  clear, copy, save. It follows `fruitcraft-debug.log`, which the bootstrap
+  writes (`network.request`, `composer` and `unhandledError` wrappers, a
+  value watcher, `print`).
+* Tokens, passwords, recovery codes, device ids, e-mail and phone numbers are
+  masked (`***`) unless `mask_secrets = 0`.
 
 **Accounts**
 * Every profile is its own account: own save folder and own device id
@@ -40,7 +87,10 @@
 * CI checks that all 2750 original game files stay byte-identical
   (`tests/original-files.sha256`), builds the setup on a Windows runner and
   runs `tests/windows/smoke.ps1` (silent install/uninstall, setup pages,
-  launcher tabs, game to ChooseDeck borderless, second profile = second account).
+  intro, launcher tabs, debug console off by default, game to ChooseDeck
+  borderless, account snapshot, second profile = second account, ten
+  profiles, debug mode on → console + request log, 1024 x 768 screen).
+* CI fix: `cargo fmt` in the installer (`payload.rs`).
 
 ## v0.2.1 - the game runs on PCs without a graphics driver
 

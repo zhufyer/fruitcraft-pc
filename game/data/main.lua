@@ -198,6 +198,7 @@ application.content = DESKTOP_CONTENT or application.content
 --     (profile folder and device id), so it can show the recovery code
 -- ---------------------------------------------------------------------------
 local DEVICE_FILE = "fruitcraft-pc-device.txt"
+local PROFILE_FOLDER, PROFILE_DEVICE -- the profile's save folder and device id (isolation)
 do
   local profile = tonumber(getenv("FRUITCRAFT_PROFILE") or "")
   fclog("boot", "profile=" .. tostring(profile) .. " window=" .. tostring(getenv("FRUITCRAFT_WINDOW")))
@@ -342,6 +343,7 @@ do
         end
       end
       fclog("boot", "profile " .. profile .. " folder " .. folder .. ", device id from " .. origin)
+      PROFILE_FOLDER, PROFILE_DEVICE = folder, id
 
       local info_path = getenv("FRUITCRAFT_PROFILE_INFO")
       if info_path and info_path ~= "" then
@@ -364,46 +366,520 @@ fclog("boot", string.format("content %sx%s, pixels %sx%s, platform %s %s",
   tostring(system.getInfo("platformVersion"))))
 
 -- ---------------------------------------------------------------------------
--- Diagnostics: runtime errors, the player/load request, an empty stage.
+-- Debug mode (OFF by default): debug.config next to the launcher files.
+--   FRUITCRAFT_DEBUG_CONFIG  path of debug.config (else <game>/../debug.config)
+--   FRUITCRAFT_DEBUG_LOG     live debug stream the launcher's console tails
+--                            (else fruitcraft-debug.log beside the engine log)
+-- Line format: "HH:MM:SS.mmm|KIND|text" (KIND: NET> NET< VAL SCENE ERROR
+-- PRINT INFO). Secrets (tokens, passwords, restore keys, device ids) are
+-- masked unless mask_secrets = 0.
+-- ---------------------------------------------------------------------------
+local DEBUG = {
+  enabled = false, console = true, network = true, network_bodies = false,
+  values = true, scenes = true, errors = true, print = false,
+  log_to_file = true, verbose = 1, mask_secrets = true,
+}
+local DEBUG_LOG
+do
+  local path = getenv("FRUITCRAFT_DEBUG_CONFIG")
+  if not path or path == "" then path = ROOT .. "/../debug.config" end
+  local text = read_file(path)
+  if text then
+    for line in (text .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+      line = line:gsub("[#;].*$", "")
+      local k, v = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+      if k and DEBUG[k] ~= nil then
+        if type(DEBUG[k]) == "number" then
+          local n = tonumber(v)
+          if n then DEBUG[k] = math.max(0, math.min(3, math.floor(n))) end
+        else
+          local l = v:lower()
+          if l == "1" or l == "true" or l == "on" or l == "yes" then DEBUG[k] = true
+          elseif l == "0" or l == "false" or l == "off" or l == "no" then DEBUG[k] = false end
+        end
+      end
+    end
+  end
+  if DEBUG.enabled then
+    DEBUG_LOG = getenv("FRUITCRAFT_DEBUG_LOG")
+    if not DEBUG_LOG or DEBUG_LOG == "" then
+      DEBUG_LOG = LOG_PATH:gsub("fruitcraft%-engine%.log$", "fruitcraft-debug.log")
+    end
+    if not DEBUG.log_to_file then
+      local f = io.open(DEBUG_LOG, "w") -- session-only stream: start empty
+      if f then f:close() end
+    else
+      local f = io.open(DEBUG_LOG, "rb")
+      if f then
+        local size = f:seek("end") or 0
+        f:close()
+        if size > 8 * 1024 * 1024 then
+          os.remove(DEBUG_LOG .. ".old")
+          os.rename(DEBUG_LOG, DEBUG_LOG .. ".old")
+        end
+      end
+    end
+  end
+  fclog("boot", "debug mode " .. (DEBUG.enabled and ("on, stream " .. tostring(DEBUG_LOG)) or "off")
+    .. " (config " .. path .. (text and "" or ", not found") .. ")")
+end
+
+local SECRET_VALUES = {}
+local SECRET_KEYS = { "token", "password", "passwd", "pass", "secret", "restore", "udid", "device",
+  "auth", "cookie", "session", "key", "signature", "hash", "email", "mobile", "phone" }
+local function secret_key(k)
+  k = tostring(k):lower()
+  for _, s in ipairs(SECRET_KEYS) do
+    if k:find(s, 1, true) then return true end
+  end
+  return false
+end
+local function remember_secret(v)
+  if type(v) == "string" and #v >= 6 then SECRET_VALUES[v] = true end
+end
+
+local function mask(s)
+  s = tostring(s)
+  if not DEBUG.mask_secrets then return s end
+  for v in pairs(SECRET_VALUES) do
+    local i = 1
+    while true do
+      local a, b = s:find(v, i, true)
+      if not a then break end
+      s = s:sub(1, a - 1) .. "***" .. s:sub(b + 1)
+      i = a + 3
+    end
+  end
+  s = s:gsub('"([%w_%-]+)"(%s*:%s*)"([^"]*)"', function(k, sep, v)
+    if secret_key(k) and v ~= "" then return '"' .. k .. '"' .. sep .. '"***"' end
+  end)
+  s = s:gsub('"([%w_%-]+)"(%s*:%s*)(%d%d%d%d%d%d+)', function(k, sep, v)
+    if secret_key(k) then return '"' .. k .. '"' .. sep .. '"***"' end
+  end)
+  s = s:gsub("([?&])([%w_%-]+)=([^&%s]*)", function(p, k, v)
+    if secret_key(k) and v ~= "" then return p .. k .. "=***" end
+  end)
+  return s
+end
+
+remember_secret(PROFILE_DEVICE)
+do
+  local ok, real = pcall(system.getInfo, "deviceID")
+  if ok then remember_secret(real) end
+end
+
+local BODY_LIMIT = { [0] = 200, [1] = 1000, [2] = 8000, [3] = 65536 }
+local debug_lines = 0
+local function dlog(kind, text)
+  if not DEBUG_LOG then return end
+  debug_lines = debug_lines + 1
+  if debug_lines > 200000 then return end
+  local ms = 0
+  local okt, t = pcall(system.getTimer)
+  if okt and type(t) == "number" then ms = math.floor(t) % 1000 end
+  text = mask(text):gsub("\r?\n", " \\n ")
+  local f = io.open(DEBUG_LOG, "a")
+  if f then
+    f:write(os.date("%H:%M:%S"), string.format(".%03d", ms), "|", kind, "|", text, "\n")
+    f:close()
+  end
+end
+_G.fruitcraftDebugLog = dlog -- for the console's own tests
+
+local function body_text(v)
+  if v == nil then return "" end
+  local s = tostring(v)
+  local limit = BODY_LIMIT[DEBUG.verbose] or 1000
+  if #s > limit then s = s:sub(1, limit) .. " …(" .. #s .. " bytes)" end
+  return s
+end
+
+if DEBUG_LOG then
+  dlog("INFO", string.format("debug stream start: profile=%s server=%s verbose=%d network=%s bodies=%s values=%s scenes=%s errors=%s print=%s",
+    tostring(getenv("FRUITCRAFT_PROFILE")), tostring(_G._serverType), DEBUG.verbose,
+    tostring(DEBUG.network), tostring(DEBUG.network_bodies), tostring(DEBUG.values),
+    tostring(DEBUG.scenes), tostring(DEBUG.errors), tostring(DEBUG.print)))
+end
+
+-- ---------------------------------------------------------------------------
+-- Profile snapshot for the launcher's account card: profile-snapshot.json in
+-- the profile's save folder, written from the game's own parsed player
+-- (_G.mainPlayer, filled by Models.Player from the player/load answer) after
+-- every player/load and on scene changes. Read-only: nothing in the game is
+-- changed. Card / hero names come from the game's own Data.BaseCards and
+-- Data.BaseFruits tables when the game has loaded them.
+-- ---------------------------------------------------------------------------
+local function json_encode(v, depth)
+  depth = depth or 0
+  if depth > 12 then return "null" end
+  local t = type(v)
+  if t == "nil" then return "null" end
+  if t == "boolean" then return v and "true" or "false" end
+  if t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then return "null" end
+    if v == math.floor(v) and math.abs(v) < 2 ^ 53 then return string.format("%d", v) end
+    return string.format("%.6g", v)
+  end
+  if t == "string" then
+    return '"' .. v:gsub('[%c"\\]', function(c)
+      if c == '"' then return '\\"' elseif c == "\\" then return "\\\\"
+      elseif c == "\n" then return "\\n" elseif c == "\r" then return "\\r" elseif c == "\t" then return "\\t" end
+      return string.format("\\u%04x", c:byte())
+    end) .. '"'
+  end
+  if t == "table" then
+    local n = #v
+    local is_array = n > 0
+    if is_array then
+      for k in pairs(v) do
+        if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then is_array = false break end
+      end
+    end
+    local parts = {}
+    if is_array then
+      for i = 1, n do parts[#parts + 1] = json_encode(v[i], depth + 1) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local keys = {}
+    for k in pairs(v) do if type(k) == "string" or type(k) == "number" then keys[#keys + 1] = k end end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    for _, k in ipairs(keys) do
+      parts[#parts + 1] = json_encode(tostring(k)) .. ":" .. json_encode(v[k], depth + 1)
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  return "null"
+end
+_G.fruitcraftJsonEncode = json_encode
+
+local function snapshot_folder()
+  if PROFILE_FOLDER then return PROFILE_FOLDER end
+  local ok, p = pcall(system.pathForFile, "", system.DocumentsDirectory)
+  if ok and type(p) == "string" and p ~= "" then return (p:gsub("[/\\]+$", "")) end
+  return nil
+end
+
+local function field(t, ...)
+  if type(t) ~= "table" then return nil end
+  for i = 1, select("#", ...) do
+    local key = select(i, ...)
+    local ok, v = pcall(function() return t[key] end)
+    if ok and v ~= nil and type(v) ~= "function" and type(v) ~= "userdata" then return v end
+  end
+  return nil
+end
+
+local function plain(v)
+  local t = type(v)
+  if t == "string" or t == "number" or t == "boolean" then return v end
+  return nil
+end
+
+local function icon_for(card, fruits)
+  local fid = field(card, "fruitId")
+  local fruit = fid and type(fruits) == "table" and fruits[fid] or nil
+  local small = field(fruit, "smallImage")
+  if type(small) == "string" then return "Assets-SD/Cards/" .. small end
+  local image = field(card, "image")
+  if type(image) == "string" then return "Assets-SD/Cards/fruits/" .. image:gsub(" lvl%d+$", "") .. ".png" end
+  return nil
+end
+
+local last_snapshot
+local function write_snapshot(reason)
+  local p = rawget(_G, "mainPlayer")
+  if type(p) ~= "table" then return false end
+  local folder = snapshot_folder()
+  if not folder then return false end
+  local base = package.loaded["Data.BaseCards"]
+  local fruits = package.loaded["Data.BaseFruits"]
+  base = type(base) == "table" and base or {}
+  fruits = type(fruits) == "table" and fruits or {}
+
+  local cards_by_base, hero_cards, card_total = {}, {}, 0
+  local cards = field(p, "cards")
+  if type(cards) == "table" then
+    for cid, c in pairs(cards) do
+      if type(c) == "table" then
+        card_total = card_total + 1
+        local bid = tonumber(field(c, "baseId", "base_card_id")) or -1
+        local b = base[bid]
+        local hero = tonumber(field(b, "hero_type") or 0) or 0
+        local power = tonumber(field(c, "power")) or tonumber(field(b, "power"))
+        if hero ~= 0 then
+          hero_cards[bid] = { card_id = plain(field(c, "id")) or plain(cid), power = power }
+        end
+        local e = cards_by_base[bid]
+        if not e then
+          e = { base_id = bid, count = 0, name = plain(field(b, "name")), image = plain(field(b, "image")),
+                icon = icon_for(b, fruits), rarity = plain(field(b, "rarity")), hero = hero ~= 0 }
+          cards_by_base[bid] = e
+        end
+        e.count = e.count + 1
+        if power and (not e.power or power > e.power) then e.power = power end
+      end
+    end
+  end
+  local list = {}
+  for _, e in pairs(cards_by_base) do if not e.hero then list[#list + 1] = e end end
+  table.sort(list, function(a, b)
+    if (a.rarity or 0) ~= (b.rarity or 0) then return (a.rarity or 0) > (b.rarity or 0) end
+    return a.base_id < b.base_id
+  end)
+
+  local heroes, seen = {}, {}
+  local function add_hero(bid, info)
+    bid = tonumber(bid)
+    if not bid or seen[bid] then return end
+    seen[bid] = true
+    local b = base[bid]
+    local items = field(info, "items")
+    local n_items = 0
+    if type(items) == "table" then for _ in pairs(items) do n_items = n_items + 1 end end
+    local cid = field(info, "cardId", "card_id")
+    local power = field(info, "power")
+    if not power and cid and type(cards) == "table" and type(cards[cid]) == "table" then
+      power = field(cards[cid], "power")
+    end
+    heroes[#heroes + 1] = {
+      base_id = bid, name = plain(field(b, "name")), image = plain(field(b, "image")),
+      icon = icon_for(b, fruits), power = tonumber(power) or tonumber(field(b, "power")),
+      items = n_items, potion = tonumber(field(info, "potion")),
+      active = tonumber(field(p, "activeHeroID")) == bid,
+    }
+  end
+  local set = field(p, "heroSet")
+  if type(set) == "table" then for bid, info in pairs(set) do add_hero(bid, info) end end
+  for bid, info in pairs(hero_cards) do add_hero(bid, info) end
+  table.sort(heroes, function(a, b) return a.base_id < b.base_id end)
+
+  local unlocked, total = 0, 0
+  local ach = field(p, "achievements")
+  if type(ach) == "table" then for _ in pairs(ach) do unlocked = unlocked + 1 end end
+  local all = package.loaded["Data.BaseAchievements"]
+  if type(all) == "table" then for _, a in pairs(all) do if type(a) == "table" then total = total + 1 end end end
+
+  local tribe = field(p, "tribe")
+  local restore = plain(field(p, "restoreKey"))
+  local settings = field(p, "settings")
+  if not restore then restore = plain(field(settings, "restoreKey")) end
+  remember_secret(restore)
+
+  local snap = {
+    format = 1,
+    reason = reason,
+    synced_at = os.time(),
+    synced_at_text = os.date("%Y-%m-%d %H:%M:%S"),
+    profile = tonumber(getenv("FRUITCRAFT_PROFILE") or ""),
+    server = plain(rawget(_G, "_serverType")),
+    player = {
+      id = plain(field(p, "id")), name = plain(field(p, "name")),
+      name_is_temporary = plain(field(p, "isNameTemp")),
+      level = tonumber(field(p, "level")), xp = tonumber(field(p, "xp")),
+      rank = tonumber(field(p, "rank")), power = tonumber(field(p, "power")),
+      gold = tonumber(field(p, "gold")), nectar = tonumber(field(p, "nectar")),
+      league_rank = tonumber(field(p, "leagueRank")), league_id = tonumber(field(p, "leagueId")),
+      won_battles = tonumber(field(p, "wonBattleNum")), lost_battles = tonumber(field(p, "lostBattleNum")),
+      tribe = plain(field(tribe, "name")),
+    },
+    restore_key = restore,
+    achievements = { unlocked = unlocked, total = total },
+    cards_total = card_total,
+    cards = list,
+    heroes = heroes,
+    catalog = { cards = next(base) ~= nil, fruits = next(fruits) ~= nil },
+  }
+  local without_time = json_encode({ snap.player, snap.cards, snap.heroes, snap.achievements, restore })
+  if without_time == last_snapshot then return true end
+  local text = json_encode(snap)
+  local path = folder .. "/profile-snapshot.json"
+  local f = io.open(path .. ".tmp", "wb")
+  if not f then return false end
+  f:write(text)
+  f:close()
+  os.remove(path)
+  local ok = os.rename(path .. ".tmp", path)
+  if ok then
+    last_snapshot = without_time
+    fclog("snapshot", string.format("%s: name=%s level=%s cards=%d (%d kinds) heroes=%d achievements=%d/%d",
+      tostring(reason), tostring(snap.player.name), tostring(snap.player.level), card_total, #list, #heroes,
+      unlocked, total))
+    dlog("INFO", "profile snapshot written (" .. tostring(reason) .. ")")
+  end
+  return ok
+end
+_G.fruitcraftWriteSnapshot = write_snapshot
+
+local snapshot_pending = false
+local function snapshot_soon(reason, delay)
+  if snapshot_pending then return end
+  snapshot_pending = true
+  local ok = pcall(timer.performWithDelay, delay or 400, function()
+    snapshot_pending = false
+    local okw, err = pcall(write_snapshot, reason)
+    if not okw then fclog("ERROR", "snapshot: " .. tostring(err)) end
+  end)
+  if not ok then snapshot_pending = false end
+end
+
+-- ---------------------------------------------------------------------------
+-- Diagnostics: runtime errors, every request (debug), player/load (snapshot,
+-- server-down hint), an empty stage.
 -- ---------------------------------------------------------------------------
 Runtime:addEventListener("unhandledError", function(event)
   local msg = tostring(event.errorMessage) .. "\n" .. tostring(event.stackTrace or "")
   fclog("ERROR", msg)
+  if DEBUG.errors then dlog("ERROR", msg) end
   alert_once("runtime-error", "خطا در اجرای بازی:\n" .. tostring(event.errorMessage) .. SEND_LOGS)
   return true -- handled: keep the game running instead of a second English dialog
 end)
 
+local function key_list(t)
+  local keys = {}
+  if type(t) == "table" then
+    for k, v in pairs(t) do keys[#keys + 1] = tostring(k) .. ":" .. type(v) end
+  end
+  table.sort(keys)
+  return table.concat(keys, ",")
+end
+
 if type(network) == "table" and type(network.request) == "function" then
   local orig_request = network.request
   local failures = 0
+  local schema_logged = false
+  local seq = 0
   network.request = function(url, method, listener, params)
     local u = tostring(url)
-    if not u:find("player/load", 1, true) or type(listener) ~= "function" then
+    local is_load = u:find("player/load", 1, true) ~= nil
+    local net_debug = DEBUG_LOG and DEBUG.network
+    if not is_load and not net_debug then
       return orig_request(url, method, listener, params)
     end
-    local function watched(event)
-      local bad = event == nil or event.isError or (tonumber(event.status) or 0) <= 0
-      if bad then
-        failures = failures + 1
-        fclog("net", string.format("player/load failed (%d) status=%s", failures, tostring(event and event.status)))
-        if failures == 3 then
-          local host = SERVER_HOSTS[_G._serverType] or "fruitcraft"
-          alert_once("net-down",
-            "بازی نمی‌تواند به سرور خودش وصل شود (" .. host .. ").\n\n" ..
-            "اینترنت را بررسی کن. اگر در ایران هستی سرور «ایران» و اگر خارج از ایران " ..
-            "یا با فیلترشکن هستی سرور «جهانی» را در لانچر انتخاب کن." .. SEND_LOGS)
-        end
-      else
-        failures = 0
-        fclog("net", "player/load ok, status=" .. tostring(event.status))
+    seq = seq + 1
+    local n = seq
+    if net_debug then
+      local line = string.format("#%d %s %s", n, tostring(method), u)
+      if DEBUG.network_bodies and type(params) == "table" and params.body ~= nil then
+        line = line .. "  body=" .. body_text(params.body)
       end
-      return listener(event)
+      dlog("NET>", line)
     end
-    fclog("net", tostring(method) .. " " .. u)
+    local function watched(event)
+      if net_debug then
+        local line = string.format("#%d %s status=%s%s %s", n, u, tostring(event and event.status),
+          (event and event.isError) and " ERROR" or "",
+          event and event.response and ("(" .. #tostring(event.response) .. " bytes)") or "")
+        if DEBUG.network_bodies and event and event.response ~= nil then
+          line = line .. "  response=" .. body_text(event.response)
+        end
+        dlog("NET<", line)
+      end
+      local result
+      if type(listener) == "function" then result = listener(event) end
+      if is_load then
+        local bad = event == nil or event.isError or (tonumber(event.status) or 0) <= 0
+        if bad then
+          failures = failures + 1
+          fclog("net", string.format("player/load failed (%d) status=%s", failures, tostring(event and event.status)))
+          if failures == 3 then
+            local host = SERVER_HOSTS[_G._serverType] or "fruitcraft"
+            alert_once("net-down",
+              "بازی نمی‌تواند به سرور خودش وصل شود (" .. host .. ").\n\n" ..
+              "اینترنت را بررسی کن. اگر در ایران هستی سرور «ایران» و اگر خارج از ایران " ..
+              "یا با فیلترشکن هستی سرور «جهانی» را در لانچر انتخاب کن." .. SEND_LOGS)
+          end
+        else
+          failures = 0
+          fclog("net", "player/load ok, status=" .. tostring(event.status))
+          if not schema_logged then
+            schema_logged = true
+            -- the answer's shape (key names and types only, never values)
+            local okj, json = pcall(require, "json")
+            local okd, data = false, nil
+            if okj and type(json) == "table" and type(event.response) == "string" then
+              okd, data = pcall(json.decode, event.response)
+            end
+            if okd and type(data) == "table" then
+              fclog("schema", "player/load: " .. key_list(data))
+              if type(data.data) == "table" then fclog("schema", "player/load data: " .. key_list(data.data)) end
+            else
+              fclog("schema", "player/load answer is not plain JSON (" .. #tostring(event.response) .. " bytes)")
+            end
+            local mp = rawget(_G, "mainPlayer")
+            if type(mp) == "table" then fclog("schema", "mainPlayer: " .. key_list(mp)) end
+          end
+          snapshot_soon("player/load", 500)
+        end
+      end
+      return result
+    end
+    if not is_load then
+      fclog("net", tostring(method) .. " " .. (u:match("^[^?]*") or u))
+    else
+      fclog("net", tostring(method) .. " " .. u)
+    end
     return orig_request(url, method, watched, params)
   end
 else
   fclog("WARN", "network library not available")
+end
+
+-- Scene changes (debug stream + snapshot refresh) and value changes.
+do
+  local okc, composer = pcall(require, "composer")
+  if okc and type(composer) == "table" then
+    for _, name in ipairs({ "gotoScene", "showOverlay", "hideOverlay" }) do
+      local fn = composer[name]
+      if type(fn) == "function" then
+        composer[name] = function(...)
+          local target = select(1, ...)
+          if DEBUG_LOG and DEBUG.scenes then
+            dlog("SCENE", name .. "(" .. (type(target) == "string" and target or "") .. ")")
+          end
+          if name == "gotoScene" and rawget(_G, "mainPlayer") then snapshot_soon("scene " .. tostring(target), 1500) end
+          return fn(...)
+        end
+      end
+    end
+  end
+  if DEBUG_LOG and DEBUG.values then
+    local WATCH = { "name", "level", "xp", "rank", "power", "gold", "nectar", "leagueRank", "leagueId",
+      "activeHeroID", "isNameTemp", "potionAmount", "newMessageNumber", "wonBattleNum", "lostBattleNum",
+      "restoreKey", "tutorial_id", "tutorial_index" }
+    local last = {}
+    local last_cards
+    local function poll()
+      local p = rawget(_G, "mainPlayer")
+      if type(p) == "table" then
+        for _, k in ipairs(WATCH) do
+          local v = plain(field(p, k))
+          if k == "restoreKey" then remember_secret(v) end
+          if v ~= last[k] then
+            if last[k] ~= nil or v ~= nil then
+              dlog("VAL", "mainPlayer." .. k .. ": " .. tostring(last[k]) .. " -> " .. tostring(v))
+            end
+            last[k] = v
+          end
+        end
+        local cards = field(p, "cards")
+        local n = 0
+        if type(cards) == "table" then for _ in pairs(cards) do n = n + 1 end end
+        if n ~= last_cards then
+          dlog("VAL", "mainPlayer.cards: " .. tostring(last_cards) .. " -> " .. n .. " cards")
+          last_cards = n
+        end
+      end
+      local back = rawget(_G, "_backAction")
+      back = type(back) == "string" and back or type(back)
+      if back ~= last._backAction then
+        dlog("VAL", "_backAction: " .. tostring(last._backAction) .. " -> " .. tostring(back))
+        last._backAction = back
+      end
+    end
+    pcall(timer.performWithDelay, 1000, function() pcall(poll) end, 0)
+  end
+  -- keep the snapshot fresh while playing (only rewritten when it changed)
+  pcall(timer.performWithDelay, 60000, function() if rawget(_G, "mainPlayer") then snapshot_soon("periodic", 10) end end, 0)
 end
 
 do
@@ -429,8 +905,10 @@ end
 -- Desktop stand-ins for what the phone builds provide natively.
 -- ---------------------------------------------------------------------------
 
--- FRUITCRAFT_DEBUG=1: the game's own print()/log output goes to the log too.
-if getenv("FRUITCRAFT_DEBUG") == "1" then
+-- FRUITCRAFT_DEBUG=1: the game's own print()/log output goes to the log too
+-- (debug.config print = 1: to the debug stream).
+if getenv("FRUITCRAFT_DEBUG") == "1" or (DEBUG_LOG and DEBUG.print) then
+  local to_engine_log = getenv("FRUITCRAFT_DEBUG") == "1"
   local orig_print = print
   local lines = 0
   print = function(...)
@@ -440,7 +918,8 @@ if getenv("FRUITCRAFT_DEBUG") == "1" then
     if lines <= 20000 then
       local text = table.concat(parts, "\t")
       if #text > 2000 then text = text:sub(1, 2000) .. " ...(" .. #text .. " bytes)" end
-      fclog("print", text)
+      if to_engine_log then fclog("print", text) end
+      if DEBUG_LOG and DEBUG.print then dlog("PRINT", text) end
     end
     return orig_print(...)
   end

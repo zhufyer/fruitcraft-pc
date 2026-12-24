@@ -1,5 +1,6 @@
 //! Win32 front end: entry point, panic reporting, single instance.
 mod alert;
+mod console;
 mod engine;
 mod gdi;
 mod glprobe;

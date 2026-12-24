@@ -20,7 +20,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Most profiles the launcher shows at once.
-pub const MAX_PROFILES: usize = 8;
+/// No limit on the number of profiles (0.2.2: the sidebar scrolls). This is
+/// only a sanity bound against a runaway loop, far above any real use.
+pub const MAX_PROFILES: usize = 10_000;
 /// Longest profile name accepted (characters).
 pub const MAX_NAME_CHARS: usize = 32;
 
@@ -109,7 +111,6 @@ impl Settings {
             }
         }
         profiles.sort_by_key(|p| p.id);
-        profiles.truncate(MAX_PROFILES);
         let wanted =
             read_trimmed(&dir.join("lastprofile.txt")).and_then(|s| s.parse::<usize>().ok());
         let selected = wanted
@@ -403,11 +404,14 @@ mod tests {
             (s.window, s.window_scale),
             (WindowMode::Windowed, DEFAULT_SCALE)
         );
-        for i in 0..MAX_PROFILES {
+        // far more than the 8 of 0.2.1: no limit any more
+        for i in 0..25 {
             s.create_profile(&format!("p{i}")).unwrap();
         }
-        assert!(!s.can_create());
-        assert!(s.create_profile("x").is_err());
+        assert!(s.can_create());
+        assert_eq!(s.profiles.len(), 25);
+        let reloaded = Settings::load(&d);
+        assert_eq!(reloaded.profiles.len(), 25);
         fs::remove_dir_all(&d).unwrap();
     }
 

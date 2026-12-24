@@ -8,7 +8,7 @@
 # cross-compiled first (rustup target x86_64-pc-windows-gnu + mingw-w64).
 #
 # Output:
-#   <out>/fruitcraft-v<version>-windows.zip   Fruitcraft/ {Fruitcraft.exe, engine/, engine-softgl/, data/, docs}
+#   <out>/fruitcraft-v<version>-windows.zip   Fruitcraft/ {Fruitcraft.exe, debug.config, engine/, engine-softgl/, data/, docs}
 #     engine-softgl/ = engine/ + Mesa llvmpipe opengl32.dll (scripts/fetch-softgl.sh),
 #     used by the launcher when the PC has no OpenGL 2.1 driver
 #   <out>/fruitcraft-setup-program.exe        the setup program without its package;
@@ -87,6 +87,7 @@ cp "$ROOT/game/softgl/opengl32.dll" "$ROOT/game/softgl/libgallium_wgl.dll" "$ROO
 cp "$ROOT/docs/MESA-LICENSE.txt" "$W/engine-softgl/MESA-LICENSE.txt"
 cp "$ROOT/docs/MESA-LICENSE.txt" "$W/"
 cp "$ROOT/docs/README-windows.txt" "$W/README.txt"
+cp "$ROOT/launcher/debug.config" "$W/debug.config"
 cp "$ROOT/LICENSE-Solar2D.txt" "$ROOT/NOTICE.md" "$W/"
 cp "$ROOT/launcher/windows/res/fonts/OFL-Vazirmatn.txt" "$W/OFL-Vazirmatn.txt"
 rm -f "$WZIP"
@@ -103,6 +104,7 @@ chmod 755 "$L/Fruitcraft" "$L/fruitcraft.py"
 cp -a "$ROOT/launcher/linux/labels" "$L/labels"
 copy_game "$L/game"
 cp "$ROOT/docs/README-linux.txt" "$L/README.txt"
+cp "$ROOT/launcher/debug.config" "$L/game/debug.config"
 cp "$ROOT/LICENSE-Solar2D.txt" "$ROOT/NOTICE.md" "$L/"
 rm -f "$LZIP"
 (cd "$STAGE/linux" && zip -q -r -9 -X "$LZIP" Fruitcraft)

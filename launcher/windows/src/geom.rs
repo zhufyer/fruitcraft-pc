@@ -15,10 +15,10 @@ impl Rect {
     pub fn contains(&self, px: i32, py: i32) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
-    pub fn right(&self) -> i32 {
+    pub const fn right(&self) -> i32 {
         self.x + self.w
     }
-    pub fn bottom(&self) -> i32 {
+    pub const fn bottom(&self) -> i32 {
         self.y + self.h
     }
     /// Shrunk by `d` on every side.

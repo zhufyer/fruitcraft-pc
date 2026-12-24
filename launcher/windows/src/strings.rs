@@ -3,13 +3,11 @@
 
 pub const APP: &str = "Fruitcraft";
 pub const BRAND: &str = "فروت‌کرفت";
-pub const BRAND_SUB: &str = "PC";
 
 pub const TAB_HOME: &str = "خانه";
 pub const TAB_ACCOUNT: &str = "حساب";
 pub const TAB_SETTINGS: &str = "تنظیمات";
 
-pub const PROFILES: &str = "پروفایل‌ها";
 pub const NEW_PROFILE: &str = "+  پروفایل تازه";
 pub const PROFILE_SUB_NEW: &str = "حساب تازه · هنوز بازی نشده";
 pub const PROFILE_SUB_READY: &str = "حساب جدا · کد بازیابی دارد";
@@ -22,29 +20,23 @@ pub const CHECKING: &str = "در حال بررسی…";
 pub const HERO_TITLE: &str = "نبرد میوه‌ها، حالا روی کامپیوتر";
 pub const HERO_TEXT: &str =
     "همان بازی اصلی فروت‌کرفت، بدون تغییر، با پنجرهٔ بزرگ و بی‌حاشیه. هر پروفایل یک حساب جدای بازی است.";
-pub const NEWS_TAG: &str = "تازه‌های ۰٫۲٫۲";
 pub const NEWS: [(&str, &str); 3] = [
     (
-        "پنجرهٔ بزرگ و بی‌حاشیه",
-        "تمام‌صفحه یا پنجرهٔ بزرگ، بدون نوار عنوان و با آیکون خود فروت‌کرفت. F11 در بازی جابه‌جا می‌کند.",
+        "کارت حساب هر پروفایل",
+        "نام، سطح، کد بازیابی، دستاوردها و قهرمان‌ها و کارت‌های هر حساب، همان‌طور که بازی آخرین بار دید.",
     ),
     (
-        "هر پروفایل، یک حساب",
-        "پروفایل تازه یعنی حساب تازه. کد بازیابی هر حساب را ببین، کپی کن و از آن پشتیبان بگیر.",
+        "پروفایل‌های بی‌شمار",
+        "هر تعداد پروفایل که بخواهی؛ هر پروفایل یک حساب جدای بازی است. ساخت، تغییر نام و حذف آزاد.",
     ),
     (
-        "نصب‌کنندهٔ تازه",
-        "نصب برای کاربر خودت بدون نیاز به مدیر سیستم، با میانبر و حذف از تنظیمات ویندوز.",
+        "حالت دیباگ",
+        "کنسول زنده برای درخواست‌ها، پاسخ‌ها، صحنه‌ها و مقدارها؛ پیش‌فرض خاموش، از تنظیمات یا debug.config.",
     ),
 ];
 
-pub const ACCOUNT_TITLE_PREFIX: &str = "حساب";
-pub const ACCOUNT_SUB: &str =
-    "هر پروفایل یک حساب جدای بازی است. کد بازیابی را جایی امن نگه دار یا از حساب پشتیبان بگیر.";
 pub const NAME_LABEL: &str = "نام پروفایل";
 pub const SAVE_NAME: &str = "ذخیرهٔ نام";
-pub const RESTORE_KEY: &str = "کد بازیابی حساب";
-pub const RESTORE_KEY_NONE: &str = "هنوز ساخته نشده؛ یک بار بازی را با این پروفایل اجرا کن.";
 pub const DEVICE_ID: &str = "شناسهٔ دستگاه این حساب";
 pub const DEVICE_NONE: &str = "بعد از اولین اجرای بازی ساخته می‌شود.";
 pub const SAVE_FOLDER: &str = "پوشهٔ ذخیرهٔ بازی";
@@ -122,8 +114,8 @@ pub fn persian_number(s: &str) -> String {
         .collect()
 }
 
-pub fn profile_count(n: usize, max: usize) -> String {
-    format!("{} از {}", persian_digits(n), persian_digits(max))
+pub fn profile_count(n: usize) -> String {
+    format!("{} پروفایل", persian_digits(n))
 }
 
 pub fn server_unreachable(host: &str) -> String {
@@ -135,8 +127,7 @@ pub fn server_unreachable(host: &str) -> String {
     )
 }
 
-pub const ALL_PROFILES_EXIST: &str =
-    "بیشتر از هشت پروفایل نمی‌شود ساخت.\n\nاگر پروفایلی را لازم نداری، اول از آن پشتیبان بگیر و بعد حذفش کن.";
+pub const ALL_PROFILES_EXIST: &str = "پروفایل تازه ساخته نشد.";
 
 pub fn confirm_delete(name: &str) -> String {
     format!(
@@ -216,6 +207,161 @@ pub const ALREADY_RUNNING: &str = "لانچر Fruitcraft همین حالا با�
 pub fn internal_error(detail: &str) -> String {
     format!("خطای داخلی لانچر:\n{detail}\n\nفایل fruitcraft.log را برای پشتیبانی بفرست.")
 }
+
+// ------------------------------------------------------------------ 0.2.2 brand / account card / debug / info
+
+/// Latin display words of the brand style (bold condensed, upper case).
+pub const TAG_PLAY: &str = "PLAY";
+pub const TAG_PROFILES: &str = "PROFILES";
+pub const TAG_HOME: &str = "FRUITCRAFT PC";
+pub const TAG_NEWS: &str = "WHAT'S NEW";
+pub const TAG_SETTINGS: &str = "SETTINGS";
+pub const TAG_ABOUT: &str = "ABOUT";
+pub const TAG_PUBLISHER: &str = "PUBLISHER";
+pub const TAG_DEVELOPER: &str = "DEVELOPER";
+pub const TAG_LEVEL: &str = "LVL";
+pub const TAB_INFO: &str = "درباره";
+
+pub const SUB_HEROES: &str = "قهرمان‌ها";
+pub const SUB_CARDS: &str = "کارت‌ها";
+pub const SUB_MANAGE: &str = "مدیریت";
+pub const SET_GENERAL: &str = "عمومی";
+pub const SET_DEBUG: &str = "دیباگ";
+
+pub const PLAYER_NO_NAME: &str = "هنوز نامی در بازی ندارد";
+pub const PLAYER_NEVER_SYNCED: &str = "این پروفایل هنوز بازی نشده";
+pub const SYNC_NEVER: &str = "بعد از اولین اجرای بازی، اطلاعات حساب اینجا دیده می‌شود.";
+pub const CODE_LABEL: &str = "کد بازیابی حساب";
+pub const CODE_NONE: &str = "هنوز ساخته نشده";
+pub const ACHIEVEMENTS: &str = "دستاوردها";
+pub const EMPTY_HEROES: &str = "هنوز قهرمانی در این حساب دیده نشده.";
+pub const EMPTY_CARDS: &str = "هنوز کارتی در این حساب دیده نشده.";
+pub const EMPTY_NOT_SYNCED: &str =
+    "اطلاعات این حساب هنوز از بازی خوانده نشده؛ یک بار با این پروفایل بازی کن تا قهرمان‌ها و کارت‌ها اینجا بیایند.";
+pub const ACTIVE_HERO: &str = "فعال";
+
+pub fn synced(text: &str) -> String {
+    format!("آخرین همگام‌سازی با بازی: {}", persian_number(text))
+}
+
+pub fn level_value(level: Option<i64>) -> String {
+    match level {
+        Some(l) => format!("{} {}", TAG_LEVEL, l),
+        None => format!("{} —", TAG_LEVEL),
+    }
+}
+
+pub fn player_stats(gold: Option<i64>, nectar: Option<i64>, xp: Option<i64>) -> String {
+    let n = |v: Option<i64>| {
+        v.map(|v| persian_number(&v.to_string()))
+            .unwrap_or_else(|| "—".into())
+    };
+    format!(
+        "سکه {}  ·  نکتار {}  ·  تجربه {}",
+        n(gold),
+        n(nectar),
+        n(xp)
+    )
+}
+
+pub fn achievements(unlocked: i64, total: i64) -> String {
+    if total <= 0 {
+        return format!("{}: —", ACHIEVEMENTS);
+    }
+    format!(
+        "{}: {} از {}",
+        ACHIEVEMENTS,
+        persian_number(&unlocked.to_string()),
+        persian_number(&total.to_string())
+    )
+}
+
+pub fn owned_count(kinds: usize, total: i64) -> String {
+    format!(
+        "{} نوع  ·  {} عدد",
+        persian_digits(kinds),
+        persian_number(&total.to_string())
+    )
+}
+
+pub fn card_line(count: i64, power: Option<i64>) -> String {
+    let mut s = format!("×{}", persian_number(&count.to_string()));
+    if let Some(p) = power {
+        s.push_str(&format!("  ·  قدرت {}", persian_number(&p.to_string())));
+    }
+    s
+}
+
+pub fn unknown_card(id: i64) -> String {
+    format!("کارت #{}", persian_number(&id.to_string()))
+}
+
+// debug settings page
+pub const DEBUG_MASTER: &str = "حالت دیباگ";
+pub const DEBUG_MASTER_SUB: &str = "پیش‌فرض خاموش. از اجرای بعدی بازی اعمال می‌شود؛ همین گزینه‌ها در فایل debug.config کنار لانچر هستند.";
+pub const DEBUG_VERBOSE: &str = "میزان جزئیات متن درخواست و پاسخ";
+pub const DEBUG_OPEN_CONSOLE: &str = "باز کردن کنسول دیباگ";
+pub const DEBUG_EDIT_FILE: &str = "ویرایش debug.config";
+pub const DEBUG_NOTE: &str = "توکن‌ها، رمزها، کد بازیابی و شناسهٔ دستگاه در لاگ‌ها پوشانده می‌شوند (***). لاگ دیباگ در پوشهٔ لاگ‌ها: fruitcraft-debug.log";
+
+/// Label and short description of each `debugcfg::TOGGLES` entry.
+pub const DEBUG_TOGGLES: [(&str, &str); 9] = [
+    ("پنجرهٔ کنسول", "کنسول زنده هنگام بازی باز شود"),
+    ("لاگ شبکه", "درخواست‌ها و وضعیت پاسخ‌ها"),
+    ("متن درخواست/پاسخ", "متن کامل، به اندازهٔ جزئیات"),
+    ("تغییر مقدارها", "سکه، سطح، تجربه، کارت‌ها…"),
+    ("تغییر صحنه‌ها", "صحنه‌ها و پنجره‌های روی صحنه"),
+    ("خطاها", "خطاهای اجرا با جزئیات"),
+    ("خروجی print بازی", "پیام‌های خود بازی (زیاد)"),
+    ("ذخیره در فایل", "نگه‌داشتن لاگ بعد از بستن بازی"),
+    ("پوشاندن اطلاعات حساس", "توکن، رمز، کد بازیابی، شناسه"),
+];
+
+pub const VERBOSE_LEVELS: [&str; 4] = ["۲۰۰", "۱۰۰۰", "۸۰۰۰", "کامل"];
+
+// info page
+pub const INFO_TITLE: &str = "درباره";
+pub const INFO_PUBLISHER: &str = "ناشر";
+pub const INFO_DEVELOPER: &str = "توسعه‌دهنده";
+pub const INFO_PUBLISHER_NOTE: &str = "انتشار نسخهٔ کامپیوتر";
+pub const INFO_DEVELOPER_NOTE: &str = "لانچر، نصب‌کننده و پورت";
+pub const INFO_VERSIONS: &str = "نسخه‌ها";
+
+pub fn info_lines(
+    launcher: &str,
+    profiles: usize,
+    install: &str,
+    data: &str,
+) -> Vec<(String, String)> {
+    vec![
+        ("لانچر Fruitcraft PC".into(), persian_number(launcher)),
+        (
+            "بازی اصلی (بدون تغییر)".into(),
+            "Fruitcraft · TOD Studio · APK v1.10.10760".into(),
+        ),
+        (
+            "موتور".into(),
+            "Solar2D (Corona Shell) · OpenGL 2.1 / Mesa llvmpipe".into(),
+        ),
+        ("پروفایل‌ها".into(), persian_digits(profiles)),
+        ("پوشهٔ نصب".into(), install.into()),
+        ("پوشهٔ تنظیمات و پروفایل‌ها".into(), data.into()),
+    ]
+}
+
+pub const INFO_FOOT: &str =
+    "پورت غیررسمی برای کامپیوتر؛ بازی، طراحی و سرورها متعلق به TOD Studio است.";
+
+// debug console window
+pub const CONSOLE_TITLE: &str = "Fruitcraft · Debug Console";
+pub const CONSOLE_PAUSE: &str = "توقف";
+pub const CONSOLE_RESUME: &str = "ادامه";
+pub const CONSOLE_CLEAR: &str = "پاک کردن";
+pub const CONSOLE_COPY: &str = "کپی";
+pub const CONSOLE_SAVE: &str = "ذخیره…";
+pub const CONSOLE_FILTER_HINT: &str = "جستجو / فیلتر";
+pub const CONSOLE_WAITING: &str =
+    "در انتظار رویدادهای بازی… (حالت دیباگ باید روشن باشد و بازی اجرا شود)";
 
 #[cfg(test)]
 mod tests {

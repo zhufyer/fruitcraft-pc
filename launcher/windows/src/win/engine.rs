@@ -46,6 +46,9 @@ pub struct LaunchSpec<'a> {
     pub info_file: &'a Path,
     /// Restored backup files waiting for the game (when the folder exists).
     pub import_dir: &'a Path,
+    /// `debug.config` the bootstrap reads, and the live debug stream it writes.
+    pub debug_config: &'a Path,
+    pub debug_log: &'a Path,
 }
 
 /// Starts `engine\Corona.Shell.exe <data\main.lua>`. Arguments are quoted
@@ -68,6 +71,8 @@ pub fn spawn(spec: &LaunchSpec) -> io::Result<Child> {
         .env("FRUITCRAFT_PROFILE_ISOLATION", "1")
         .env("FRUITCRAFT_PROFILE_INFO", spec.info_file)
         .env("FRUITCRAFT_WINDOW", spec.window.as_str())
+        .env("FRUITCRAFT_DEBUG_CONFIG", spec.debug_config)
+        .env("FRUITCRAFT_DEBUG_LOG", spec.debug_log)
         .env_remove("FRUITCRAFT_PROFILE_IMPORT");
     if spec.import_dir.is_dir() {
         cmd.env("FRUITCRAFT_PROFILE_IMPORT", spec.import_dir);
