@@ -247,6 +247,24 @@ if ($launcher) {
 }
 
 # ------------------------------------------------------------------ 4. game
+# Closes the game the way a player does (WM_CLOSE, i.e. Alt+F4); killing it
+# would look like a crash to the launcher (early non-zero exit -> error box).
+function Close-Game($eng, $tag) {
+  if (-not $eng -or $eng.HasExited) { return }
+  $eng.Refresh()
+  [void]$eng.CloseMainWindow()
+  if (-not (Wait-Until 15 { $eng.HasExited })) { Note "[$tag] game ignored WM_CLOSE, killing it"; Stop-Process -Id $eng.Id -Force }
+  Start-Sleep 4
+  # an error box from the launcher would swallow the next keys: report and close it
+  foreach ($h in [W]::Top([uint32]$launcher.Id)) {
+    if ([W]::Cls($h) -eq "#32770") {
+      Note "[$tag] launcher message box after the game: '$([W]::Text($h))'"
+      Shot "$tag-msgbox"
+      [void][W]::SetForegroundWindow($h); Start-Sleep -Milliseconds 300; $ws.SendKeys("{ENTER}"); Start-Sleep 1
+    }
+  }
+  Note "[$tag] game closed (exit $($eng.ExitCode))"
+}
 function Play-Until-ChooseDeck($tag, $profileId) {
   $log = Join-Path $installDir "fruitcraft-engine.log"
   $before = $(if (Test-Path $log) { (Get-Content $log -Encoding utf8).Count } else { 0 })
@@ -306,8 +324,7 @@ if ($eng -and -not $eng.HasExited) {
   Note "F11: $full -> $win"
   Check ($full -ne $win) "F11 switches between full screen and the large window"
   Shot "game-3-windowed-f11"
-  Stop-Process -Id $eng.Id -Force
-  Start-Sleep 6
+  Close-Game $eng "game"
 }
 
 # ------------------------------------------------------------------ 5. accounts
@@ -348,7 +365,7 @@ if ($launcher -and -not $launcher.HasExited) {
   Keys $launcher "^{TAB}"
   Keys $launcher "^{TAB}"
   $eng2 = Play-Until-ChooseDeck "game-profile2" 2
-  if ($eng2 -and -not $eng2.HasExited) { Stop-Process -Id $eng2.Id -Force; Start-Sleep 6 }
+  Close-Game $eng2 "game-profile2"
   $info2 = Get-Content "$settingsDir\profiles\p2\game.txt" -ErrorAction SilentlyContinue
   Note "profile 2 game.txt: $($info2 -join ' | ')"
   $dev1 = ($info1 | Where-Object { $_ -like "device=*" })
@@ -387,7 +404,7 @@ if ($launcher -and -not $launcher.HasExited) {
   Check (@($dl | Select-String -SimpleMatch '|NET>|').Count -gt 0) "debug stream has the game's requests"
   Check (@($dl | Select-String -SimpleMatch '|NET<|').Count -gt 0) "debug stream has the server's responses"
   if (Test-Path $debugLog) { Copy-Item $debugLog $Out }
-  if ($eng3 -and -not $eng3.HasExited) { Stop-Process -Id $eng3.Id -Force; Start-Sleep 6 }
+  Close-Game $eng3 "game-debug"
   Front $launcher
   Keys $launcher "^{TAB}"
   Shot "launcher-13-account-after-debug-run"

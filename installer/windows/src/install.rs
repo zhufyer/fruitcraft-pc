@@ -229,6 +229,8 @@ pub fn uninstall(dir: &Path, remove_data: bool, progress: &Progress) -> io::Resu
         "fruitcraft.log.old",
         "fruitcraft-engine.log",
         "fruitcraft-engine.log.old",
+        "fruitcraft-debug.log",
+        "fruitcraft-debug.log.old",
         MANIFEST,
     ] {
         let _ = fs::remove_file(dir.join(f));

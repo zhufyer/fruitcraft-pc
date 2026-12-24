@@ -166,6 +166,8 @@ struct Fonts {
     ui: HFONT,
     /// Latin values (versions, folders): the Persian face draws 0-9 as Persian digits.
     latin: HFONT,
+    /// Device ids.
+    mono: HFONT,
 }
 
 impl Fonts {
@@ -184,7 +186,7 @@ impl Fonts {
             button: gdi::font(14, 700, ok),
             play: gdi::font(28, 800, ok),
             tab: gdi::font(15, 500, ok),
-            code: gdi::make_font("Consolas", 20, 700),
+            code: gdi::make_font("Consolas", 17, 700),
             avatar: gdi::font(17, 700, ok),
             brand,
             brand_small: gdi::condensed_font(14, ok),
@@ -192,6 +194,7 @@ impl Fonts {
             edit: gdi::font(((16.0 * scale).round() as i32).max(10), 400, ok),
             ui: gdi::font(14, 500, ok),
             latin: gdi::make_font("Segoe UI", 13, 400),
+            mono: gdi::make_font("Consolas", 15, 400),
         }
     }
 }
@@ -215,6 +218,7 @@ impl Drop for Fonts {
             self.edit,
             self.ui,
             self.latin,
+            self.mono,
         ] {
             gdi::delete_font(f);
         }
@@ -1665,7 +1669,7 @@ impl Ui {
             Some(s) => match s.player_name() {
                 Some(n) => (n.to_string(), TEXT),
                 None => match s.temporary_name() {
-                    Some(t) => (format!("{t} · {}", strings::NAME_TEMPORARY), SOFT),
+                    Some(t) => (t.to_string(), SOFT),
                     None => (strings::PLAYER_NO_NAME.to_string(), SOFT),
                 },
             },
@@ -1698,14 +1702,11 @@ impl Ui {
                 DT_RIGHT,
             );
             let when = s.synced_text.clone().unwrap_or_default();
-            gdi::text(
-                dc,
-                f.small,
-                &strings::synced(&when),
-                layout::ACC_SYNC,
-                DIM,
-                DT_RIGHT,
-            );
+            let mut line = strings::synced(&when);
+            if s.temporary_name().is_some() {
+                line = format!("{}  ·  {line}", strings::NAME_TEMPORARY);
+            }
+            gdi::text(dc, f.small, &line, layout::ACC_SYNC, DIM, DT_RIGHT);
             gdi::text(
                 dc,
                 f.small,
@@ -1878,7 +1879,7 @@ impl Ui {
         );
         match &self.account.device {
             Some(id) => {
-                gdi::text(dc, f.body, id, layout::card_value(d), TEXT, DT_RIGHT);
+                gdi::text(dc, f.mono, id, layout::card_value(d), TEXT, DT_RIGHT);
                 gdi::text(
                     dc,
                     f.button,
@@ -1910,7 +1911,7 @@ impl Ui {
             Some(p) => {
                 gdi::path_text(
                     dc,
-                    f.small,
+                    f.latin,
                     &p.display().to_string(),
                     layout::card_value(fo),
                     TEXT,
