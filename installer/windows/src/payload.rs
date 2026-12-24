@@ -302,7 +302,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fcreal-{}", std::process::id()));
         let main = list.iter().find(|e| e.path == "data/main.lua").unwrap();
         extract(&mut f, span, main, &dir.join("main.lua")).unwrap();
-        assert!(fs::read_to_string(dir.join("main.lua")).unwrap().contains("Fruitcraft PC"));
+        assert!(fs::read_to_string(dir.join("main.lua"))
+            .unwrap()
+            .contains("Fruitcraft PC"));
         fs::remove_dir_all(&dir).unwrap();
     }
 
