@@ -1,5 +1,125 @@
 # Changelog
 
+## v0.2.2 - ZHUFYER PLAY launcher, account card, debug mode, accounts per profile, borderless game, installer, auto-update
+
+Pre-release (branch `v0.2.2`).
+
+**Auto-update**
+* The launcher reads the release manifest
+  `https://dev.staffwind.ir/fruitcraft-pc/latest.json` at start (switch
+  «بررسی خودکار به‌روزرسانی» in Settings, `update.txt`) and on «بررسی
+  به‌روزرسانی» in the Info tab. A newer version opens a ZHUFYER PLAY dialog
+  with the Persian release notes, a progress bar and the download source.
+* Downloads come through the website's `/dl/fruitcraft-pc/<tag>/<file>`
+  mirror first (reachable from Iran), the GitHub release URL second; the
+  file must match the manifest's size and SHA-256 before it is used.
+* Installed copies: the verified setup runs silently
+  (`--silent --update --launch --dir <same folder>`): it waits for the
+  launcher to close, installs per user into the same folder, keeps the
+  shortcuts, profiles, game saves and `debug.config`, and starts the
+  launcher again (`%TEMP%\FruitcraftUpdate\setup.log`). Portable zip copies
+  download the new zip and open its folder. Linux: a dialog offers the new
+  Linux zip, downloaded and verified into `~/Downloads`.
+* `FRUITCRAFT_UPDATE_URL` overrides the manifest URL (`off` disables);
+  CI updates the installed release to a newer test build from a local fake
+  manifest (dead first mirror, wrong hash refused, right hash installed).
+
+**Profile picture = the game's avatar**
+* The account snapshot now carries the avatar the player picked in the game:
+  `player/load` → `avatar_id`; `Models.Player` sets `mainPlayer.avatar =
+  Data.Avatars.getAvatarByID(avatar_id)` (`{id, image}`), and the image is the
+  game's own asset `Assets-SD/Avatars/Avatar<id>.png` (128 px, @2x 256 px).
+  The launcher cuts it to a circle for the sidebar row, the bottom summary
+  and the account card; profiles without a snapshot keep the coloured letter.
+
+**Brand (ZHUFYER PLAY publisher, ZHUFYER DEV developer)**
+* Launcher and installer redrawn in the brand-kit style: dark `#0A0C19` base,
+  green `#16C45F` accent, bold condensed upper-case display words
+  (Bahnschrift Condensed, Impact fallback), angled "tag" shapes like the
+  PLAY / DEV badges for buttons, tabs, segments and labels. The game's own
+  Fruitcraft art stays on the home page and in the installer's side panel.
+* Start-up: one continuous transition in the launcher window: the ZHUFYER
+  PLAY title fades in centred and holds (~1 s), then slides up and shrinks
+  into its place in the header while the launcher fades in under it
+  (~2.3 s in all; a click or a key skips it).
+* New «درباره» (Info) tab: ZHUFYER PLAY (publisher) and ZHUFYER DEV
+  (developer) logos, launcher / game / engine versions, install and data
+  folders. README uses the brand titles.
+
+**Launcher (Windows)**
+* Borderless dark window, right to left, Vazirmatn font (OFL, embedded).
+  Tabs «خانه / حساب / تنظیمات / درباره», big angled «بازی» button.
+  Keyboard: Enter play, Ctrl+Tab tabs, 1-3 sub-pages, Up/Down profiles,
+  PageUp/PageDown scroll, Ctrl+N new profile.
+* Fits small screens: drawn at 1000 x 640 and scaled to the work area
+  (1024 x 768 with a task bar shows everything; text stays sharp).
+* **No limit on profiles** (0.2.1: eight). The sidebar scrolls (mouse wheel,
+  thin scroll bar); create, rename and delete freely. Ids are never reused,
+  so a new profile is always a new game account.
+* **Account card per profile, read from the game itself** (nothing in the
+  game is changed): player name, level, gold / nectar / xp, recovery code
+  (copy), achievements progress bar (unlocked of total), "last synced"
+  time, and the «قهرمان‌ها» (heroes) and «کارت‌ها» (cards) pages listing what
+  the account owns with the game's own fruit icons and names (count and
+  power per card kind; the active hero is marked). Empty state until the
+  profile has been played. The bootstrap writes `profile-snapshot.json` into
+  the profile's save folder from the game's parsed player (`_G.mainPlayer`)
+  after every `player/load` answer and on scene changes; names / icons come
+  from the game's `Data.BaseCards` / `Data.BaseFruits`.
+* «مدیریت» (manage) page: rename, device id, save folder, backup / restore /
+  delete (as in 0.2.1).
+
+**Debug mode (off by default)**
+* `debug.config` next to the launcher files, commented in Persian and English:
+  `enabled` (master), `console`, `network`, `network_bodies`, `values`,
+  `scenes`, `errors`, `print`, `log_to_file`, `verbose` (0-3), `mask_secrets`.
+* Settings → «دیباگ» mirrors it (master switch, nine switches, detail level,
+  open console, edit the file in Notepad, logs folder) and edits the file in
+  place, keeping its comments.
+* Debug console window (stays open while the game runs): live requests and
+  responses (status, size, bodies by detail level), player value changes
+  (gold, level, xp, name, cards, …), scene / overlay changes, runtime errors,
+  the game's `print` output; search filter (`net< -png`), pause / resume,
+  clear, copy, save. It follows `fruitcraft-debug.log`, which the bootstrap
+  writes (`network.request`, `composer` and `unhandledError` wrappers, a
+  value watcher, `print`).
+* Tokens, passwords, recovery codes, device ids, e-mail and phone numbers are
+  masked (`***`) unless `mask_secrets = 0`.
+
+**Accounts**
+* Every profile is its own account: own save folder and own device id
+  (`fruitcraft-pc-device.txt`, kept with the save, so it travels with a
+  backup). Profile 1 and the 0.2.x profiles 2-4 keep their saves and ids.
+* All engine calls that take the Documents folder are redirected per profile
+  (0.2.x only redirected `pathForFile`, so downloaded card images of profiles
+  2-4 went to the wrong folder).
+* Account tab: recovery code (`restoreKey` from the game's `settings.txt`),
+  device id and save folder (copy / open), backup to `*.fcbackup`, restore
+  into a new profile, remove a profile (its data stays on disk).
+
+**Game window**
+* No title bar: borderless full screen or a large 16:9 window (70/85/100 %),
+  chosen in the launcher; F11 in the game switches.
+* Fruitcraft's icon on the window and the task bar (window icon set by the
+  launcher; the Solar2D shell's icon resource replaced at packaging time).
+
+**Installer**
+* New `fruitcraft-v0.2.2-setup.exe`: borderless setup window (welcome,
+  options, install, finish), per-user install without admin rights into
+  `%LOCALAPPDATA%\Programs\Fruitcraft PC`, desktop / start menu shortcuts,
+  uninstall entry in "Installed apps", "launch now". Silent:
+  `--silent [--dir D] [--no-shortcuts]`, `uninstall.exe --uninstall --silent`.
+  Game saves are kept on uninstall.
+
+**Build and tests**
+* CI checks that all 2750 original game files stay byte-identical
+  (`tests/original-files.sha256`), builds the setup on a Windows runner and
+  runs `tests/windows/smoke.ps1` (silent install/uninstall, setup pages,
+  intro, launcher tabs, debug console off by default, game to ChooseDeck
+  borderless, account snapshot, second profile = second account, ten
+  profiles, debug mode on → console + request log, 1024 x 768 screen).
+* CI fix: `cargo fmt` in the installer (`payload.rs`).
+
 ## v0.2.1 - the game runs on PCs without a graphics driver
 
 **Graphics**

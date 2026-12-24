@@ -11,8 +11,3 @@ pub fn wide(s: &str) -> Vec<u16> {
 pub fn wide_os(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
-
-/// UTF-16 without terminator (for DrawTextW with an explicit length).
-pub fn utf16(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
-}

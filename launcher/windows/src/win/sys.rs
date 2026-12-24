@@ -1,6 +1,6 @@
 //! Small OS services: single-instance mutex, time zone, work area.
 use super::wide::wide;
-use crate::layout::Rect;
+use crate::geom::Rect;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, RECT,
 };
