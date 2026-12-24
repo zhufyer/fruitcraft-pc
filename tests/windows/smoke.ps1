@@ -292,7 +292,8 @@ function Play-Until-ChooseDeck($tag, $profileId) {
     $lines = $(if (Test-Path $log) { Get-Content $log -Encoding utf8 | Select-Object -Skip $before } else { @() })
     # a new account plays the tutorial up to ChooseDeck; an account the server
     # already knows (profile 1 keeps the engine's own device id) opens on Home
-    $hit = $lines | Select-String -Pattern "scene=Scenes\.(ChooseDeck|Home) " | Select-Object -First 1
+    # (the 1 s scene poll, or the bootstrap's gotoScene hook: "[snapshot] scene Scenes.X")
+    $hit = $lines | Select-String -Pattern "(?:scene=| scene )Scenes\.(ChooseDeck|Home)[ :]" | Select-Object -First 1
     if ($hit) { $seen = $true; $reached = $hit.Matches[0].Groups[1].Value; break }
     if ($clock.Elapsed.TotalSeconds -ge $nextTap) {
       # tutorial story: tap the middle of the 512x320 content area
