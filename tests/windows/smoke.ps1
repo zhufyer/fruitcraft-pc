@@ -521,6 +521,13 @@ function Play-Debug-Workbench {
   Check (-not ($plain -match '"restore_key":\s*"(?!\*\*\*")[^"]+')) "readable traffic: the restore key is masked in the decoded view"
   [void][W]::SetForegroundWindow($wb); Start-Sleep 1
   Shot "workbench-1b-decoded"
+  # the decoded answer: scroll the detail to its "response (decoded JSON" line
+  $lines = $plain -split "`r`n"
+  $ri = 0; for ($k = 0; $k -lt $lines.Count; $k++) { if ($lines[$k] -like "*response (decoded JSON*") { $ri = $k; break } }
+  if ($ri -gt 2) { [void][W]::SendMessage($det, 0x00B6, [IntPtr]::Zero, [IntPtr]($ri - 2)) }   # EM_LINESCROLL
+  Start-Sleep -Milliseconds 400
+  [void][W]::SetForegroundWindow($wb); Start-Sleep 1
+  Shot "workbench-1d-decoded-answer"
   WB-Click $wb 1207 "view: raw"
   $raw = [W]::CtlTextAll($det)
   Check ($raw -match "view: خام" -and $raw -match "edata=" -and -not ($raw -match "avatar_id")) "readable traffic: the raw view shows the wire (edata=..., encrypted answer)"
@@ -539,12 +546,13 @@ function Play-Debug-Workbench {
   Check (-not ($hidden -match "secrets: SHOWN") -and -not ($hidden -match '"restore_key":\s*"(?!\*\*\*")[^"]+')) "readable traffic: hide secrets masks them again"
   $shown = $null
   # console words: req / req <n> / last print the decoded request + answer
-  $out = [W]::GetDlgItem($wb, 1001)
+  # (not $out: PowerShell names are case-insensitive and $Out is the output folder)
+  $conOut = [W]::GetDlgItem($wb, 1001)
   WB-Run $wb "req"
   Check (Log-Has "workbench: console printed requests (List") "console: req lists the requests"
   $id = $(if ($plain -match "^#(\d+) ") { $Matches[1] } else { "1" })
   WB-Run $wb "req $id"
-  $ct = [W]::CtlTextAll($out)
+  $ct = [W]::CtlTextAll($conOut)
   Check ((Log-Has "workbench: console printed requests (One($id)") -and $ct -match '"avatar_id":\s*\d') "console: req $id prints player/load decoded (avatar_id)"
   WB-Run $wb "last"
   Check (Log-Has "workbench: console printed requests (Last") "console: last prints the newest answered request"

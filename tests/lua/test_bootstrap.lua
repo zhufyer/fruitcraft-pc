@@ -579,7 +579,7 @@ _G.gameToolbox = tb
     "traffic: answer captured after decryption (readable keys like avatar_id)")
   check(rd:find('"via":"xorDecrypt"', 1, true) ~= nil, "traffic: answer taken from the game's own xorDecrypt")
   check(rd:find('\\"restore_key\\":\\"***\\"', 1, true) ~= nil, "traffic: restore key masked in the decoded answer")
-  check(rs:find("Set-Cookie: sid=***", 1, true) ~= nil and rs:find("Server: nginx", 1, true) ~= nil, "traffic: response headers, cookie masked")
+  check(rs:find("Set-Cookie: sid=***; path=/", 1, true) ~= nil and rs:find("Server: nginx", 1, true) ~= nil, "traffic: response headers, cookie value masked, its attributes readable")
   check(fruitcraftTraffic.pending == nil, "traffic: xorDecrypt's inner xorEncrypt is not taken for a request")
   local all = S2.all()
   check(not all:find("RKEY99887766", 1, true) and not all:find("SESSIONCOOKIE77", 1, true) and not all:find("NEWSESSION88", 1, true)

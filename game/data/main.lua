@@ -1606,6 +1606,8 @@ local function url_unescape(s)
   return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
 end
 
+local COOKIE_ATTR = { path = true, domain = true, expires = true, ["max-age"] = true, samesite = true,
+  secure = true, httponly = true, priority = true }
 -- header table -> "Name: value" lines (sorted); masked = real secrets hidden
 local function headers_text(h, masked)
   if type(h) ~= "table" then return nil end
@@ -1618,7 +1620,12 @@ local function headers_text(h, masked)
     if masked and DEBUG.mask_secrets then
       local lk = k:lower()
       if lk == "cookie" or lk == "set-cookie" or lk == "authorization" or real_secret_key(lk) then
-        v = v:gsub("=([^;,%s]+)", function(x) remember_secret(x) return "=***" end)
+        -- every cookie value; Set-Cookie attributes (path, expires, ...) stay readable
+        v = v:gsub("([^;,%s=]+)=([^;,]*)", function(n, x)
+          if COOKIE_ATTR[n:lower()] or x == "" then return nil end
+          remember_secret(x)
+          return n .. "=***"
+        end)
         if not v:find("=", 1, true) and v ~= "" then v = "***" end
       else
         v = mask_plain(v)
