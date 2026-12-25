@@ -50,6 +50,10 @@ pub struct LaunchSpec<'a> {
     /// `debug.config` the bootstrap reads, and the live debug stream it writes.
     pub debug_config: &'a Path,
     pub debug_log: &'a Path,
+    /// Debug workbench bridge (127.0.0.1 port, session token) and whether its
+    /// Lua console may evaluate code; None outside debug mode.
+    pub bridge: Option<(u16, String)>,
+    pub lua_eval: bool,
 }
 
 /// Starts `engine\Corona.Shell.exe <data\main.lua>`. Arguments are quoted
@@ -74,7 +78,17 @@ pub fn spawn(spec: &LaunchSpec) -> io::Result<Child> {
         .env("FRUITCRAFT_WINDOW", spec.window.as_str())
         .env("FRUITCRAFT_DEBUG_CONFIG", spec.debug_config)
         .env("FRUITCRAFT_DEBUG_LOG", spec.debug_log)
-        .env_remove("FRUITCRAFT_PROFILE_IMPORT");
+        .env_remove("FRUITCRAFT_PROFILE_IMPORT")
+        .env_remove("FRUITCRAFT_DEVBRIDGE_PORT")
+        .env_remove("FRUITCRAFT_DEVBRIDGE_TOKEN")
+        .env_remove("FRUITCRAFT_LUA_EVAL");
+    if let Some((port, token)) = &spec.bridge {
+        cmd.env("FRUITCRAFT_DEVBRIDGE_PORT", port.to_string())
+            .env("FRUITCRAFT_DEVBRIDGE_TOKEN", token);
+        if spec.lua_eval {
+            cmd.env("FRUITCRAFT_LUA_EVAL", "1");
+        }
+    }
     if spec.import_dir.is_dir() {
         cmd.env("FRUITCRAFT_PROFILE_IMPORT", spec.import_dir);
     }
@@ -122,6 +136,9 @@ pub struct Placement {
     pub size: (u32, u32),
     /// Remembered client rectangle (Settings: remember size and place).
     pub saved: Option<SavedRect>,
+    /// Debug workbench window (0 = none): the game window is handed to it
+    /// (`workbench::WM_GAME_WINDOW`) instead of being placed here.
+    pub host: isize,
 }
 
 /// Seconds a window may stay "not responding" before the player is told.
@@ -137,8 +154,8 @@ pub fn supervise(mut child: Child, place: Placement, on_hung: impl Fn()) -> Outc
     // F11: full screen <-> the chosen mode (a window when full screen was chosen). A thread hotkey: only acted on while
     // the game window is in front.
     // SAFETY: plain registration for this thread; undone before returning.
-    let hotkey =
-        unsafe { RegisterHotKey(std::ptr::null_mut(), 1, MOD_NOREPEAT, VK_F11 as u32) } != 0;
+    let hotkey = place.host == 0
+        && unsafe { RegisterHotKey(std::ptr::null_mut(), 1, MOD_NOREPEAT, VK_F11 as u32) } != 0;
     logf!(
         "F11 hotkey {}",
         if hotkey {
@@ -278,43 +295,64 @@ fn supervise_loop(
             continue;
         };
 
-        // a placement is asynchronous: read the window back on the next round
-        let mut placed_now = false;
-        if toggle {
-            toggle = false;
-            // SAFETY: plain query.
-            let front = unsafe { GetForegroundWindow() };
-            if placed && front == w {
-                *mode = if *mode == WindowMode::Fullscreen {
-                    base
-                } else {
-                    WindowMode::Fullscreen
+        // debug workbench: it takes the window into its center column
+        if place.host != 0 {
+            if !placed && seen_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(1500)) {
+                placed = true;
+                set_title_and_icon(w, icons);
+                logf!(
+                    "engine window handed to the debug workbench: {}",
+                    rect_text(w)
+                );
+                // SAFETY: asynchronous post to the launcher's own window.
+                unsafe {
+                    PostMessageW(
+                        place.host as HWND,
+                        super::workbench::WM_GAME_WINDOW,
+                        w as usize,
+                        0,
+                    )
                 };
-                logf!("F11: window mode {}", mode.as_str());
-                place_window(w, *mode, place.size, last);
-                placed_now = true;
             }
-        }
-        // let the runtime finish its own sizing first, then title, icon and
-        // the borderless placement; put it back whenever the runtime brings
-        // its frame back (it does after some size changes)
-        if !placed && seen_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(1500)) {
-            placed = true;
-            set_title_and_icon(w, icons);
-            place_window(w, *mode, place.size, last);
-        } else if placed && *mode != WindowMode::Windowed && has_frame(w) {
-            logf!("engine window got its frame back: {}", rect_text(w));
-            place_window(w, *mode, place.size, last);
-        } else if placed && *mode == WindowMode::Windowed && !has_caption(w) {
-            logf!("engine window lost its title bar: {}", rect_text(w));
-            place_window(w, *mode, place.size, last);
-        } else if placed && !placed_now && *mode != WindowMode::Fullscreen {
-            // remember where the player moved / sized it
-            if let Some(r) = client_rect(w) {
-                if seen != Some(r) {
-                    logf!("engine window client {}x{} at {},{}", r.w, r.h, r.x, r.y);
-                    seen = Some(r);
-                    last = Some(r);
+        } else {
+            // a placement is asynchronous: read the window back on the next round
+            let mut placed_now = false;
+            if toggle {
+                toggle = false;
+                // SAFETY: plain query.
+                let front = unsafe { GetForegroundWindow() };
+                if placed && front == w {
+                    *mode = if *mode == WindowMode::Fullscreen {
+                        base
+                    } else {
+                        WindowMode::Fullscreen
+                    };
+                    logf!("F11: window mode {}", mode.as_str());
+                    place_window(w, *mode, place.size, last);
+                    placed_now = true;
+                }
+            }
+            // let the runtime finish its own sizing first, then title, icon and
+            // the borderless placement; put it back whenever the runtime brings
+            // its frame back (it does after some size changes)
+            if !placed && seen_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(1500)) {
+                placed = true;
+                set_title_and_icon(w, icons);
+                place_window(w, *mode, place.size, last);
+            } else if placed && *mode != WindowMode::Windowed && has_frame(w) {
+                logf!("engine window got its frame back: {}", rect_text(w));
+                place_window(w, *mode, place.size, last);
+            } else if placed && *mode == WindowMode::Windowed && !has_caption(w) {
+                logf!("engine window lost its title bar: {}", rect_text(w));
+                place_window(w, *mode, place.size, last);
+            } else if placed && !placed_now && *mode != WindowMode::Fullscreen {
+                // remember where the player moved / sized it
+                if let Some(r) = client_rect(w) {
+                    if seen != Some(r) {
+                        logf!("engine window client {}x{} at {},{}", r.w, r.h, r.x, r.y);
+                        seen = Some(r);
+                        last = Some(r);
+                    }
                 }
             }
         }

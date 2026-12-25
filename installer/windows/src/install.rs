@@ -284,9 +284,18 @@ pub fn uninstall(dir: &Path, remove_data: bool, progress: &Progress) -> io::Resu
         "fruitcraft-engine.log.old",
         "fruitcraft-debug.log",
         "fruitcraft-debug.log.old",
+        "fruitcraft-console-history.txt",
         MANIFEST,
     ] {
         let _ = fs::remove_file(dir.join(f));
+    }
+    // the debug workbench's exports (only the files it names itself)
+    if let Ok(rd) = fs::read_dir(dir.join("exports")) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("fruitcraft-") {
+                let _ = fs::remove_file(e.path());
+            }
+        }
     }
     remove_empty_dirs(dir);
     #[cfg(windows)]

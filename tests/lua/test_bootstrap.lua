@@ -88,6 +88,7 @@ local function run(case)
   package.loaded["Data.BaseCards"] = case.base_cards
   package.loaded["Data.BaseFruits"] = case.base_fruits
   package.loaded["Data.BaseAchievements"] = case.base_achievements
+  package.loaded.socket = case.socket
   -- what the engine left after running our config.lua
   _G.application = { content = { width = 320, height = 568, scale = "letterBox" } }
   for _, g in ipairs({ "_serverType", "_isMyCountry", "_mainLang", "ran_main", "scene", "notifications", "admob" }) do
@@ -331,6 +332,132 @@ do
   check(text:find('"key":"bank"', 1, true) ~= nil and text:find('"image":"Assets-SD/Buildings/FC-bank.png"', 1, true) ~= nil, "raw buildings: bank with the game's art")
   check(text:find('"key":"mainhall"', 1, true) ~= nil and text:find('"key":"defense"', 1, true) ~= nil
     and text:find('"key":"offense"', 1, true) == nil, "raw buildings: the tribe's buildings that have a level")
+end
+
+-- 11. debug workbench bridge: hello with the token, request events, Lua eval
+--     (off until the launcher turns it on), completion, tables, read-only guard
+do
+  local function fake_socket()
+    local S = { tcps = 0, sent = {}, incoming = {}, port = nil }
+    S.tcp = function()
+      S.tcps = S.tcps + 1
+      local c = {}
+      function c:settimeout() end
+      function c:setoption() return true end
+      function c:connect(host, port) S.host, S.port = host, port return 1 end
+      function c:send(data, i) S.sent[#S.sent + 1] = data:sub(i or 1) return #data end
+      function c:receive()
+        local l = table.remove(S.incoming, 1)
+        if l then return l end
+        return nil, "timeout", ""
+      end
+      function c:close() S.closed = true end
+      return c
+    end
+    function S.all() return table.concat(S.sent) end
+    function S.last(kind)
+      for i = #S.sent, 1, -1 do if S.sent[i]:find('"t":"' .. kind .. '"', 1, true) then return S.sent[i] end end
+      return nil
+    end
+    return S
+  end
+  local cfgdir = os.tmpname(); os.remove(cfgdir); sh("mkdir -p '" .. cfgdir .. "'")
+  write(cfgdir .. "/debug.config", "enabled = 1\n")
+  local TOKEN = "0123456789abcdef0123456789abcdef"
+
+  -- debug mode off: no connection even with a port and token
+  local S0 = fake_socket()
+  local r0 = run({ socket = S0, env = { FRUITCRAFT_PROFILE = "1", FRUITCRAFT_DEVBRIDGE_PORT = "5555", FRUITCRAFT_DEVBRIDGE_TOKEN = TOKEN,
+    FRUITCRAFT_DEBUG_CONFIG = "/nonexistent/debug.config" } })
+  check(r0.ok and S0.tcps == 0, "bridge: no connection when debug mode is off")
+
+  local S = fake_socket()
+  local r = run({ socket = S, base_cards = { [100] = { id = 100, name = "Almond 1", fruitId = 100, rarity = 1, power = 15 },
+      [101] = { id = 101, name = "Banana", fruitId = 200, rarity = 2, power = 30 } },
+    base_fruits = { [100] = { smallImage = "fruits/Almond.png" } },
+    env = { FRUITCRAFT_PROFILE = "1", FRUITCRAFT_DEVBRIDGE_PORT = "5555", FRUITCRAFT_DEVBRIDGE_TOKEN = TOKEN,
+      FRUITCRAFT_DEBUG_CONFIG = cfgdir .. "/debug.config" } })
+  check(r.ok, "bootstrap runs with the bridge: " .. tostring(r.err))
+  check(S.host == "127.0.0.1" and S.port == 5555, "bridge: connects to 127.0.0.1 on the given port")
+  check((S.sent[1] or ""):find('"t":"hello"', 1, true) and S.sent[1]:find(TOKEN, 1, true), "bridge: first line is hello with the token")
+  check(not r.log:find(TOKEN, 1, true), "bridge: the token is never written to the log")
+  check(type(r.listeners.enterFrame) == "function", "bridge: polled every frame")
+  sh("mkdir -p '" .. r.dir .. "/Assets-SD/Cards/fruits'")
+  write(r.dir .. "/Assets-SD/Cards/fruits/Almond.png", "png")
+
+  -- requests and answers (secrets masked)
+  local got
+  network.request("https://iran.fruitcraft.ir/player/load", "POST", function(e) got = e end,
+    { body = '{"udid":"REALDEVICE","password":"hunter22"}' })
+  local nreq = #r.requests
+  r.requests[nreq].listener({ status = 200, response = '{"status":true,"data":{"restore_key":"ABCDEF123","gold":5}}' })
+  local req, res = S.last("req") or "", S.last("res") or ""
+  check(req:find('"method":"POST"', 1, true) and req:find("player/load", 1, true), "bridge: request event")
+  check(res:find('"status":200', 1, true) and res:find('"ms":', 1, true) and res:find("gold", 1, true), "bridge: response event with time and body")
+  check(got and got.status == 200, "bridge: the game's own listener still gets the answer")
+  check(not S.all():find("hunter22", 1, true) and not S.all():find("ABCDEF123", 1, true) and not S.all():find("REALDEVICE", 1, true),
+    "bridge: secrets masked in events")
+
+  local function cmd(line) S.incoming[#S.incoming + 1] = line r.listeners.enterFrame({}) end
+  -- eval is off until the launcher turns it on
+  cmd('{"t":"eval","seq":1,"code":"return 6*7"}')
+  check((S.last("evalres") or ""):find('"ok":false', 1, true) and S.last("evalres"):find("off", 1, true), "eval: off by default")
+  cmd('{"t":"evalon","seq":2}')
+  cmd('{"t":"eval","seq":3,"code":"return 6*7"}')
+  check((S.last("evalres") or ""):find('"ret":"42"', 1, true), "eval: expression value")
+  cmd('{"t":"eval","seq":4,"code":"fcTestValue = 5"}')
+  cmd('{"t":"eval","seq":5,"code":"print(\\"hi\\", 1) return fcTestValue * 2"}')
+  local ev = S.last("evalres") or ""
+  if os.getenv("VERBOSE") then print(ev) print(S.last("table")) print(S.last("completions")) print(S.last("blocked")) end
+  check(_G.fcTestValue == 5 and ev:find('"ret":"10"', 1, true) and ev:find('"out":["hi\\t1"]', 1, true), "eval: statements change local values; print captured")
+  cmd('{"t":"eval","seq":6,"code":"error(\\"boom\\")"}')
+  check((S.last("evalres") or ""):find('"ok":false', 1, true) and S.last("evalres"):find("boom", 1, true), "eval: errors reported")
+  cmd('{"t":"eval","seq":7,"code":"return Data.BaseCards[100].name"}')
+  check((S.last("evalres") or ""):find('Almond 1', 1, true), "eval: Data.* modules reachable as Data.X")
+
+  -- read-only guard: console code cannot send a non-read request
+  local before = #r.requests
+  cmd('{"t":"eval","seq":8,"code":"network.request(\\"https://iran.fruitcraft.ir/player/turnthewheel\\", \\"POST\\", function() end)"}')
+  check(#r.requests == before and (S.last("blocked") or ""):find("turnthewheel", 1, true), "guard: console write request BLOCKED")
+  cmd('{"t":"eval","seq":9,"code":"cb = function() network.request(\\"https://iran.fruitcraft.ir/store/buygoldpack\\", \\"POST\\", function() end) end"}')
+  _G.cb()
+  check(#r.requests == before, "guard: a function the console defined is blocked too")
+  cmd('{"t":"eval","seq":10,"code":"network.request(\\"https://iran.fruitcraft.ir/ranking/global\\", \\"GET\\", function() end)"}')
+  check(#r.requests == before + 1, "guard: read endpoints pass")
+  network.request("https://iran.fruitcraft.ir/battle/battle", "POST", function() end)
+  check(#r.requests == before + 2, "guard: the game's own requests are untouched")
+
+  -- completion
+  _G.mainPlayer = setmetatable({ gold = 1, goldBuilding = {} }, { __index = { getName = function() end } })
+  cmd('{"t":"complete","seq":11,"text":"print(mainPla"}')
+  check((S.last("completions") or ""):find('"mainPlayer"', 1, true), "complete: globals")
+  cmd('{"t":"complete","seq":12,"text":"mainPlayer.go"}')
+  local cp = S.last("completions") or ""
+  check(cp:find('"gold"', 1, true) and cp:find('"goldBuilding"', 1, true), "complete: table members")
+  cmd('{"t":"complete","seq":13,"text":"mainPlayer:get"}')
+  check((S.last("completions") or ""):find('"getName("', 1, true), "complete: class methods")
+  cmd('{"t":"complete","seq":14,"text":"Data.Base"}')
+  check((S.last("completions") or ""):find('"BaseCards"', 1, true), "complete: Data.* modules")
+
+  -- tables, sources, scenes, re-sync, fetch fresh
+  cmd('{"t":"sources","seq":15}')
+  check((S.last("sources") or ""):find('"Data.BaseCards"', 1, true), "tables: Data.* sources listed")
+  cmd('{"t":"table","seq":16,"source":"Data.BaseCards"}')
+  local tb = S.last('table') or ""
+  check(tb:find('"columns":["key","id","name"', 1, true) and tb:find('"Assets-SD/Cards/fruits/Almond.png"', 1, true),
+    "tables: records with columns and the game's own images")
+  cmd('{"t":"scenes","seq":17}')
+  check((S.last("scenes") or ""):find('"Scenes.Test"', 1, true), "scenes: the game's scene modules")
+  cmd('{"t":"resync","seq":18}')
+  check((S.last("done") or ""):find('"what":"resync"', 1, true), "tools: re-sync answered")
+  local nb = #r.requests
+  cmd('{"t":"refetch","seq":19,"endpoint":"player/load"}')
+  check(#r.requests == nb + 1 and r.requests[#r.requests].url:find("player/load", 1, true)
+    and (S.last("req") or ""):find('"replay":true', 1, true), "tools: fetch fresh repeats the game's own player/load")
+  check(r.requests[#r.requests].params == r.requests[nreq].params, "tools: the repeated request is unchanged")
+  cmd('{"t":"refetch","seq":20,"endpoint":"store/buygoldpack"}')
+  check(#r.requests == nb + 1 and (S.last("done") or ""):find('"ok":false', 1, true), "tools: no repeat of non-read endpoints")
+  check(fruitcraftDecodeFlat('{"t":"x","a":"\\u06a9\\u0644\\n","n":-1.5,"b":true}').a == "کل\n", "bridge: command decoder (unicode escapes)")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))

@@ -15,11 +15,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName",      "fruitcraft-pc (unofficial port)"
       VALUE "FileDescription",  "Fruitcraft PC launcher"
-      VALUE "FileVersion",      "0.2.3"
+      VALUE "FileVersion",      "0.2.4"
       VALUE "InternalName",     "Fruitcraft"
       VALUE "OriginalFilename", "Fruitcraft.exe"
       VALUE "ProductName",      "Fruitcraft PC"
-      VALUE "ProductVersion",   "0.2.3"
+      VALUE "ProductVersion",   "0.2.4"
     END
   END
   BLOCK "VarFileInfo"

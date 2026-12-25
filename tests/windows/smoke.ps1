@@ -18,7 +18,9 @@
       heroes / cards tabs), a second profile (Ctrl+N) plays as a separate
       account (own save folder + device id)
    5b. more than 8 profiles (10), debug mode on through debug.config: the
-      debug console opens with the game and shows its requests
+      debug workbench opens with the game (Lua console | game embedded in the
+      center column | inspector): requests, eval off by default then on,
+      read-only guard, completion, history, tables with pictures, tools
    5c. a 1024 x 768 screen: the launcher fits
    5d. auto-update against a local fake manifest (http://127.0.0.1:8765/latest.json):
       at start "up to date"; then a newer test build (-UpdateSetup, same
@@ -32,7 +34,7 @@
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Out,
-  [string] $Version = "0.2.3",
+  [string] $Version = "0.2.4",
   [string] $UpdateSetup = ""
 )
 $ErrorActionPreference = "Continue"
@@ -57,6 +59,18 @@ public static class W {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);
+  [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SetWindowText(IntPtr h, string s);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  public static IntPtr ChildOfProcess(IntPtr parent, uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumChildWindows(parent, (h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && found == IntPtr.Zero) { found = h; } return true; }, IntPtr.Zero);
+    return found;
+  }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   public static string Text(IntPtr h) { var s = new StringBuilder(1024); GetWindowText(h, s, 1024); return s.ToString(); }
@@ -116,7 +130,11 @@ function Shot($name) {
 function Main-Window($procId) {
   $all = [W]::Top([uint32]$procId)
   foreach ($h in $all) { if ([W]::Cls($h) -eq "FruitcraftPcLauncher") { return $h } }
-  foreach ($h in $all) { if ([W]::Cls($h) -ne "#32770" -and [W]::Cls($h) -ne "FruitcraftDebugConsole") { return $h } }
+  foreach ($h in $all) { if ([W]::Cls($h) -ne "#32770" -and [W]::Cls($h) -ne "FruitcraftDebugConsole" -and [W]::Cls($h) -ne "FruitcraftDebugWorkbench") { return $h } }
+  return [IntPtr]::Zero
+}
+function Workbench-Window($procId) {
+  foreach ($h in [W]::Top([uint32]$procId)) { if ([W]::Cls($h) -eq "FruitcraftDebugWorkbench") { return $h } }
   return [IntPtr]::Zero
 }
 function Console-Window($procId) {
@@ -385,6 +403,194 @@ function Play-Until-ChooseDeck($tag, $profileId, $mode) {
   return $eng
 }
 
+
+# ------------------------------------------------------------------ debug workbench (5b)
+# Debug mode on: Play opens the workbench (console | game | inspector); the
+# game window lives in its center column. Driven through its control ids
+# (launcher/windows/src/win/workbench.rs) and checked in fruitcraft.log.
+function WB-Click($wb, $id, $what) {
+  $c = [W]::GetDlgItem($wb, $id)
+  [void][W]::SendMessage($wb, 0x0111, [IntPtr]$id, $c)
+  Note "workbench: $what"
+  Start-Sleep -Milliseconds 900
+}
+function WB-Run($wb, $code) {
+  $c = [W]::GetDlgItem($wb, 1002)
+  [void][W]::SetWindowText($c, $code)
+  WB-Click $wb 1003 "run: $code"
+  Start-Sleep 2
+}
+function Log-Lines($text) {
+  return @(Get-Content "$installDir\fruitcraft.log" -Encoding utf8 -ErrorAction SilentlyContinue | Select-String -SimpleMatch $text)
+}
+function Play-Debug-Workbench {
+  $tag = "game-debug"
+  $log = Join-Path $installDir "fruitcraft-engine.log"
+  $before = $(if (Test-Path $log) { (Get-Content $log -Encoding utf8).Count } else { 0 })
+  Keys $launcher "{ENTER}"
+  $ok = Wait-Until 90 { Get-Process Corona.Shell -ErrorAction SilentlyContinue }
+  Check $ok "[$tag] engine started"
+  $eng = Get-Process Corona.Shell -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $eng) { return $null }
+  $wb = [IntPtr]::Zero
+  [void](Wait-Until 30 { $script:wbh = Workbench-Window $launcher.Id; $script:wbh -ne [IntPtr]::Zero })
+  $wb = $script:wbh
+  Check ($wb -ne [IntPtr]::Zero) "debug mode on: the debug workbench opened with the game"
+  Check ((Console-Window $launcher.Id) -eq [IntPtr]::Zero) "workbench replaces the separate console window"
+  if ($wb -eq [IntPtr]::Zero) { return $eng }
+  Note "workbench window $(Rect-Text $wb) client $(Client-Text $wb)"
+  $host1 = [W]::GetDlgItem($wb, 1500)
+  # the game window: a child of the center column (or docked over it)
+  $gh = [IntPtr]::Zero
+  [void](Wait-Until 60 { $script:g = [W]::ChildOfProcess($wb, [uint32]$eng.Id); $script:g -ne [IntPtr]::Zero -or (Log-Has "game window docked over the center column") })
+  $gh = $script:g
+  $embedded = ($gh -ne [IntPtr]::Zero -and [W]::GetParent($gh) -eq $host1)
+  $docked = Log-Has "game window docked over the center column"
+  if ($docked -and $gh -eq [IntPtr]::Zero) { $gh = Main-Window $eng.Id }
+  Note "[$tag] game window $gh embedded=$embedded docked=$docked rect $(if ($gh -ne [IntPtr]::Zero) { Rect-Text $gh }) host $(Rect-Text $host1)"
+  Check ($embedded -or $docked) "workbench: the game sits in the center column ($(if ($embedded) { 'embedded as a child window' } else { 'docked' }))"
+  Check (Log-Has "workbench: game embedded as a child window") "workbench: true embedding of the game window worked"
+  Start-Sleep 3
+  if ($gh -ne [IntPtr]::Zero) {
+    $c = New-Object W+RECT; [void][W]::GetClientRect($gh, [ref]$c)
+    $hr = New-Object W+RECT; [void][W]::GetWindowRect($host1, [ref]$hr)
+    $gr = New-Object W+RECT; [void][W]::GetWindowRect($gh, [ref]$gr)
+    $ratio = $(if ($c.B -gt 0) { $c.R / [double]$c.B } else { 0 })
+    Note "[$tag] game client $($c.R)x$($c.B) ratio $([Math]::Round($ratio, 4)); host $($hr.L),$($hr.T)-$($hr.R),$($hr.B); game $($gr.L),$($gr.T)-$($gr.R),$($gr.B)"
+    Check ([Math]::Abs($ratio - 1280.0 / 720.0) -lt 0.01) "workbench: the game keeps its 16:9 aspect ($($c.R)x$($c.B))"
+    Check ($gr.L -ge $hr.L - 1 -and $gr.T -ge $hr.T - 1 -and $gr.R -le $hr.R + 1 -and $gr.B -le $hr.B + 1) "workbench: the game is exactly inside the center column"
+    $wr = New-Object W+RECT; [void][W]::GetClientRect($wb, [ref]$wr)
+    $mid = ($hr.L + $hr.R) / 2.0; $pt = New-Object W+POINT; [void][W]::ClientToScreen($wb, [ref]$pt)
+    $center = $pt.X + $wr.R / 2.0
+    Check ([Math]::Abs($mid - $center) -lt 3) "workbench: the center column is centered (game mid $mid, window mid $center)"
+  }
+  Check (Wait-Until 60 { Log-Has "workbench: game connected" }) "bridge: the game connected over 127.0.0.1 with the session token"
+  # play into the menu (tutorial taps in the middle of the embedded game)
+  $seen = $false; $reached = "-"
+  $deadline = $clock.Elapsed.TotalSeconds + 240
+  $nextTap = $clock.Elapsed.TotalSeconds + 14
+  while ($clock.Elapsed.TotalSeconds -lt $deadline) {
+    Start-Sleep -Milliseconds 700
+    if ($eng.HasExited) { Note "[$tag] engine exited"; break }
+    $lines = $(if (Test-Path $log) { Get-Content $log -Encoding utf8 | Select-Object -Skip $before } else { @() })
+    $hit = $lines | Select-String -Pattern "(?:scene=| scene )Scenes\.(ChooseDeck|Home)[ :]" | Select-Object -First 1
+    if ($hit) { $seen = $true; $reached = $hit.Matches[0].Groups[1].Value; break }
+    if ($clock.Elapsed.TotalSeconds -ge $nextTap -and $gh -ne [IntPtr]::Zero) {
+      $c = New-Object W+RECT; [void][W]::GetClientRect($gh, [ref]$c)
+      $pt = New-Object W+POINT; [void][W]::ClientToScreen($gh, [ref]$pt)
+      $scale = [Math]::Min($c.R / 512.0, $c.B / 320.0)
+      $x = [int]($pt.X + ($c.R - 512 * $scale) / 2 + 256 * $scale); $y = [int]($pt.Y + ($c.B - 320 * $scale) / 2 + 200 * $scale)
+      [void][W]::SetForegroundWindow($wb); Start-Sleep -Milliseconds 150
+      [W]::Click($x, $y)
+      $nextTap = $clock.Elapsed.TotalSeconds + 5
+    }
+  }
+  Check $seen "[$tag] game reached its menu inside the workbench (Scenes.$reached)"
+  Start-Sleep 5
+  # live requests
+  $net = Log-Lines "workbench: NET "
+  Note "[$tag] inspector requests: $($net.Count) ($((($net | Select-Object -First 4) | ForEach-Object { $_.Line -replace '^.*workbench: NET ', '' }) -join ' | '))"
+  Check ($net.Count -gt 0) "inspector: live requests listed (time / type / method / endpoint / status / ms)"
+  Check (@($net | Where-Object { $_.Line -match "NET READ POST player/load 200 \d+ms" }).Count -gt 0) "inspector: player/load shown as READ with status 200 and its duration"
+  [void][W]::SetForegroundWindow($wb); Start-Sleep 1
+  Shot "workbench-1-requests"
+  # Lua console: eval is off by default, the button turns it on
+  WB-Run $wb "return 6*7"
+  Check (Log-Has "workbench: eval refused (lua_console = 0)") "console: Lua eval is off by default (lua_console = 0)"
+  WB-Click $wb 1006 "turn Lua eval on"
+  $cfgNow = Get-Content "$installDir\debug.config" -Raw -Encoding utf8
+  Check ($cfgNow -match "(?m)^lua_console = 1") "console: the button writes lua_console = 1 to debug.config"
+  Check (Wait-Until 10 { Log-Has "workbench: the game confirmed Lua eval on" }) "console: the game confirmed Lua eval on"
+  WB-Click $wb 1004 "help"
+  Check (Log-Has "workbench: help shown") "console: built-in guide"
+  WB-Run $wb "return 6*7"
+  Check (Wait-Until 10 { (Log-Lines "ok: 42").Count -gt 0 }) "console: eval returns 42"
+  WB-Run $wb "fcSmokeValue = 21"
+  WB-Run $wb "return fcSmokeValue * 2, mainPlayer and mainPlayer.level"
+  Check ((Log-Lines "ok: 42,").Count -gt 0) "console: a global set from the console is read back (local modify)"
+  WB-Run $wb "return Data.BaseCards and #Data.BaseCards or 'not loaded'"
+  WB-Run $wb "network.request('https://' .. (_serverType == 'global' and 'global.fruitcraft.co' or 'iran.fruitcraft.ir') .. '/player/turnthewheel', 'POST', function() end)"
+  Check (Wait-Until 10 { (Log-Lines "NET BLOCKED POST player/turnthewheel").Count -gt 0 }) "read-only guard: a non-read request from the console is BLOCKED"
+  $c = [W]::GetDlgItem($wb, 1002)
+  [void][W]::SetWindowText($c, "mainPla")
+  [void][W]::PostMessage($c, 0x0100, [IntPtr]0x09, [IntPtr]0)
+  Check (Wait-Until 10 { (Log-Has "workbench: complete 'mainPla' ->") -and ([W]::Text($c) -like "mainPlayer*") }) "console: Tab completes mainPla -> mainPlayer ($([W]::Text($c)))"
+  [void][W]::SetWindowText($c, "mainPlayer.go")
+  [void][W]::PostMessage($c, 0x0100, [IntPtr]0x09, [IntPtr]0)
+  Start-Sleep 2
+  [void][W]::SetWindowText($c, "")
+  [void][W]::PostMessage($c, 0x0100, [IntPtr]0x26, [IntPtr]0)   # Up: history
+  Start-Sleep 1
+  $hist = Join-Path $installDir "fruitcraft-console-history.txt"
+  Check ((Test-Path $hist) -and ((Get-Content $hist -Raw) -match "fcSmokeValue")) "console: history kept in fruitcraft-console-history.txt"
+  WB-Run $wb "return dump(mainPlayer and mainPlayer.goldBuilding or scene(), 1)"
+  [void][W]::SetForegroundWindow($wb); Start-Sleep 1
+  Shot "workbench-2-console"
+  # inspector: table of the game's own catalog with its pictures
+  WB-Click $wb 1102 "tab: Table"
+  Check (Wait-Until 20 { (Log-Lines "workbench: table Data.BaseCards:").Count -gt 0 -or (Log-Lines "workbench: table snapshot.cards:").Count -gt 0 }) "table: a catalog loaded on the Table tab"
+  $tl = (Log-Lines "workbench: table " | Where-Object { $_.Line -match "rows" } | Select-Object -Last 1).Line
+  Note "[$tag] $tl"
+  Check ($tl -match ": (\d+) rows" -and [int]$Matches[1] -gt 0) "table: rows from the game ($tl)"
+  Check ($tl -match "\((\d+) files found\)" -and [int]$Matches[1] -gt 0) "table: rows carry the game's own pictures"
+  $lv = [W]::GetDlgItem($wb, 1303)
+  $lr = New-Object W+RECT; [void][W]::GetWindowRect($lv, [ref]$lr)
+  [void][W]::SetForegroundWindow($wb); Start-Sleep -Milliseconds 300
+  [W]::Click($lr.L + 200, $lr.T + 10)
+  Start-Sleep 1
+  Check (Log-Has "workbench: table sorted by") "table: sortable by a column header click"
+  [void][W]::SetForegroundWindow($wb); Start-Sleep 1
+  Shot "workbench-3-table"
+  # tools
+  WB-Click $wb 1103 "tab: Tools"
+  Check (Wait-Until 10 { Log-Has "workbench: scenes: current Scenes." }) "tools: scene list with the current scene"
+  WB-Click $wb 1401 "re-sync"
+  Check (Wait-Until 10 { Log-Has "workbench: tool resync ok=true" }) "tools: re-sync rewrote the profile snapshot"
+  WB-Click $wb 1402 "fetch fresh data"
+  Check (Wait-Until 20 { (Log-Lines "NET REPLAY POST player/load 200").Count -gt 0 }) "tools: fetch fresh repeats the game's own player/load (read only) -> 200"
+  WB-Click $wb 1403 "export JSON"
+  WB-Click $wb 1404 "export CSV"
+  $ex = @(Get-ChildItem (Join-Path $installDir "exports") -ErrorAction SilentlyContinue)
+  Note "[$tag] exports: $(($ex | ForEach-Object Name) -join ', ')"
+  Check (@($ex | Where-Object Name -like "fruitcraft-requests-*.json").Count -gt 0 -and @($ex | Where-Object Name -like "fruitcraft-requests-*.csv").Count -gt 0) "tools: requests exported as JSON and CSV"
+  Check (@($ex | Where-Object Name -like "fruitcraft-table-*.csv").Count -gt 0) "tools: table exported as CSV"
+  $j = $ex | Where-Object Name -like "fruitcraft-requests-*.json" | Select-Object -First 1
+  if ($j) { Copy-Item $j.FullName (Join-Path $Out "workbench-requests.json") }
+  WB-Click $wb 1405 "clear cache"
+  Check (Wait-Until 10 { Log-Has "workbench: tool clearcache ok=true" }) "tools: clear cache"
+  WB-Click $wb 1407 "scenes"
+  [void][W]::SetForegroundWindow($wb); Start-Sleep 1
+  Shot "workbench-4-tools"
+  $all = Get-Content "$installDir\fruitcraft.log" -Encoding utf8 -ErrorAction SilentlyContinue
+  Check (-not ($all | Select-String -Pattern "token=|FRUITCRAFT_DEVBRIDGE_TOKEN=")) "the bridge token never appears in the launcher log"
+  $global:wbGame = $gh
+  $global:wbWindow = $wb
+  return $eng
+}
+function Close-Embedded-Game($eng, $tag) {
+  if (-not $eng -or $eng.HasExited) { return }
+  if ($global:wbGame -and [W]::IsWindow($global:wbGame)) { [void][W]::PostMessage($global:wbGame, 0x0010, [IntPtr]0, [IntPtr]0) }
+  if (-not (Wait-Until 20 { $eng.HasExited })) {
+    Note "[$tag] embedded game ignored WM_CLOSE: closing the workbench gives it back"
+    if ($global:wbWindow) { [void][W]::PostMessage($global:wbWindow, 0x0010, [IntPtr]0, [IntPtr]0) }
+    Start-Sleep 3
+    $eng.Refresh(); [void]$eng.CloseMainWindow()
+    if (-not (Wait-Until 15 { $eng.HasExited })) { Stop-Process -Id $eng.Id -Force }
+  }
+  Start-Sleep 4
+  foreach ($h in [W]::Top([uint32]$launcher.Id)) {
+    if ([W]::Cls($h) -eq "#32770") {
+      Note "[$tag] launcher message box after the game: '$([W]::Text($h))'"
+      Shot "$tag-msgbox"
+      [void][W]::SetForegroundWindow($h); Start-Sleep -Milliseconds 300; $ws.SendKeys("{ENTER}"); Start-Sleep 1
+    }
+  }
+  Note "[$tag] game closed (exit $($eng.ExitCode))"
+  $wb = Workbench-Window $launcher.Id
+  if ($wb -ne [IntPtr]::Zero) { [void][W]::PostMessage($wb, 0x0010, [IntPtr]0, [IntPtr]0); Start-Sleep 2 }
+  Check ((Workbench-Window $launcher.Id) -eq [IntPtr]::Zero) "workbench closes cleanly after the session"
+}
+
 $eng = $null
 if ($launcher) { $eng = Play-Until-ChooseDeck "game" 1 "windowed" }
 if ($eng -and -not $eng.HasExited) {
@@ -528,17 +734,13 @@ if ($launcher -and -not $launcher.HasExited) {
   Keys $launcher "1"
   Keys $launcher "^{TAB}"
   Keys $launcher "^{TAB}"
-  $eng3 = Play-Until-ChooseDeck "game-debug" 10 "fullscreen"
-  $ch = Console-Window $launcher.Id
-  Note "debug console window: $ch $(if ($ch -ne [IntPtr]::Zero) { Rect-Text $ch })"
-  Check ($ch -ne [IntPtr]::Zero) "debug mode on: the debug console opened with the game"
-  if ($ch -ne [IntPtr]::Zero) { [void][W]::SetForegroundWindow($ch); Start-Sleep 2; Shot "debug-console" }
+  $eng3 = Play-Debug-Workbench
   $dl = $(if (Test-Path $debugLog) { Get-Content $debugLog -Encoding utf8 } else { @() })
   Note "debug stream: $($dl.Count) lines; NET> $(@($dl | Select-String -SimpleMatch '|NET>|').Count), NET< $(@($dl | Select-String -SimpleMatch '|NET<|').Count), SCENE $(@($dl | Select-String -SimpleMatch '|SCENE|').Count), VAL $(@($dl | Select-String -SimpleMatch '|VAL|').Count)"
   Check (@($dl | Select-String -SimpleMatch '|NET>|').Count -gt 0) "debug stream has the game's requests"
   Check (@($dl | Select-String -SimpleMatch '|NET<|').Count -gt 0) "debug stream has the server's responses"
   if (Test-Path $debugLog) { Copy-Item $debugLog $Out }
-  Close-Game $eng3 "game-debug"
+  Close-Embedded-Game $eng3 "game-debug"
   Front $launcher
   Keys $launcher "^{TAB}"
   Shot "launcher-13-account-after-debug-run"

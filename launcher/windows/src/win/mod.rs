@@ -1,5 +1,6 @@
 //! Win32 front end: entry point, panic reporting, single instance.
 mod alert;
+mod bridge;
 mod console;
 mod engine;
 mod gdi;
@@ -10,6 +11,7 @@ mod shell;
 mod sys;
 mod ui;
 mod wide;
+mod workbench;
 
 use crate::paths;
 use crate::settings::Settings;

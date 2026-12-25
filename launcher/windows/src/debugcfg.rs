@@ -36,6 +36,10 @@ pub struct DebugConfig {
     pub log_to_file: bool,
     pub verbose: u8,
     pub mask_secrets: bool,
+    /// The workbench's Lua console may run code in the game (local process
+    /// only). Off by default; not on the settings grid (debug.config or the
+    /// console's own button).
+    pub lua_console: bool,
 }
 
 impl Default for DebugConfig {
@@ -52,6 +56,7 @@ impl Default for DebugConfig {
             log_to_file: true,
             verbose: 1,
             mask_secrets: true,
+            lua_console: false,
         }
     }
 }
@@ -69,6 +74,7 @@ impl DebugConfig {
             "print" => self.print,
             "log_to_file" => self.log_to_file,
             "mask_secrets" => self.mask_secrets,
+            "lua_console" => self.lua_console,
             _ => false,
         }
     }
@@ -85,13 +91,19 @@ impl DebugConfig {
             "print" => self.print = on,
             "log_to_file" => self.log_to_file = on,
             "mask_secrets" => self.mask_secrets = on,
+            "lua_console" => self.lua_console = on,
             _ => {}
         }
     }
 
-    /// The debug console opens with the game.
+    /// The debug workbench (console, game, inspector) opens with the game.
     pub fn wants_console(&self) -> bool {
         self.enabled && self.console
+    }
+
+    /// The workbench's Lua console may evaluate code.
+    pub fn lua_eval(&self) -> bool {
+        self.enabled && self.lua_console
     }
 }
 
@@ -192,7 +204,11 @@ mod tests {
         let c = parse(DEFAULT_TEXT);
         assert_eq!(c, DebugConfig::default());
         assert!(!c.enabled && !c.wants_console());
-        for key in TOGGLES.iter().chain(["enabled", "verbose"].iter()) {
+        assert!(!c.lua_console && !c.lua_eval());
+        for key in TOGGLES
+            .iter()
+            .chain(["enabled", "verbose", "lua_console"].iter())
+        {
             assert!(
                 DEFAULT_TEXT
                     .lines()
@@ -226,6 +242,9 @@ mod tests {
         assert!(!load(&p).enabled);
         let c = save_flag(&p, "enabled", true).unwrap();
         assert!(c.enabled && c.wants_console());
+        assert!(!c.lua_eval());
+        let c = save_flag(&p, "lua_console", true).unwrap();
+        assert!(c.lua_eval());
         let text = fs::read_to_string(&p).unwrap();
         assert!(text.contains("FA:") && text.contains("enabled = 1"));
         assert!(load(&p).enabled);

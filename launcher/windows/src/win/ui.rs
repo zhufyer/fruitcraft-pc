@@ -27,6 +27,7 @@ use super::probe;
 use super::shell;
 use super::sys;
 use super::wide::wide;
+use super::workbench;
 use crate::account::{self, Account};
 use crate::art::{self, Image};
 use crate::debugcfg::{self, DebugConfig};
@@ -557,6 +558,7 @@ pub fn run(mut ctx: Context) -> i32 {
     });
     message_loop(hwnd, edit, size_edit);
     console::close();
+    workbench::close();
     UI.with(|cell| {
         if let Some(ui) = cell.borrow_mut().take() {
             // SAFETY: our brush, no longer used.
@@ -4191,6 +4193,36 @@ impl Ui {
         // debug.config is read again for every session (edited by hand too)
         self.debug = debugcfg::load(&self.debug_path);
         let debug_log = self.debug_log_path();
+        // debug mode: the workbench (console | game | inspector) opens first,
+        // its loopback bridge's port and token go to the game
+        let mut host: isize = 0;
+        let mut bridge: Option<(u16, String)> = None;
+        if self.debug.wants_console() {
+            let s = &self.ctx.settings;
+            let aspect = if s.window_size.0 > 0 && s.window_size.1 > 0 {
+                s.window_size
+            } else {
+                (1280, 720)
+            };
+            logf!("debug mode on: opening the debug workbench");
+            match workbench::open(workbench::Spec {
+                data_dir: self.ctx.install.data_dir.clone(),
+                log_dir: self.ctx.log_dir.clone(),
+                debug_path: self.debug_path.clone(),
+                info_file: info_file.clone(),
+                aspect,
+                lua_eval: self.debug.lua_eval(),
+            }) {
+                Some((h, port, token)) => {
+                    host = h as isize;
+                    bridge = Some((port, token));
+                }
+                None => {
+                    logf!("debug workbench unavailable: the plain debug console opens instead");
+                    console::open(&debug_log, false, self.fonts.ui);
+                }
+            }
+        }
         let spec = LaunchSpec {
             install: &self.ctx.install,
             profile: id,
@@ -4202,6 +4234,8 @@ impl Ui {
             import_dir: &import_dir,
             debug_config: &self.debug_path,
             debug_log: &debug_log,
+            bridge,
+            lua_eval: self.debug.lua_eval(),
         };
         self.last_server = Some(server);
         let child = match engine::spawn(&spec) {
@@ -4216,10 +4250,6 @@ impl Ui {
                 )];
             }
         };
-        if self.debug.wants_console() {
-            logf!("debug mode on: opening the debug console");
-            console::open(&debug_log, false, self.fonts.ui);
-        }
         self.set_busy(Phase::Playing);
         self.set_status(if self.software_gl {
             strings::STATUS_SOFTWARE_GL
@@ -4235,6 +4265,7 @@ impl Ui {
             mode: s.window,
             size: s.window_size,
             saved: s.window_rect.filter(|_| s.remember_window),
+            host,
         };
         logf!(
             "game window: {} {}x{} remember {} ({})",
@@ -4257,6 +4288,7 @@ impl Ui {
     }
 
     fn on_game_ended(&mut self, o: Outcome) -> Vec<Deferred> {
+        workbench::game_ended();
         self.set_busy(Phase::Idle);
         self.set_status(strings::STATUS_ENDED);
         if o.window != self.ctx.settings.window {

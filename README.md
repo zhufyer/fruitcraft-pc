@@ -47,8 +47,10 @@ cd Fruitcraft && ./Fruitcraft
 * **کارت حساب هر پروفایل** (از داده‌های خود بازی، بدون تغییر بازی): نام بازیکن، سطح، کد بازیابی،
   نوار پیشرفت دستاوردها، زمان آخرین همگام‌سازی، و صفحه‌های «قهرمان‌ها» و «کارت‌ها».
 * **حالت دیباگ** (پیش‌فرض خاموش): فایل `debug.config` کنار لانچر یا «تنظیمات ← دیباگ»؛
-  کنسول زندهٔ درخواست‌ها، پاسخ‌ها، تغییر مقدارها و صحنه‌ها با جستجو، توقف، کپی و ذخیره.
-  اطلاعات حساس پوشانده می‌شود.
+  «میز کار دیباگ»: یک پنجره با سه ستون — کنسول Lua (راهنما، تاریخچه، تکمیل خودکار، اجرای کد
+  فقط در همین بازیِ محلی و فقط با `lua_console = 1`)، خود بازی در ستون وسط (نسبت تصویر حفظ
+  می‌شود) و بازرس (درخواست‌های زنده، جدول داده‌های بازی با تصاویرش، ابزارها). ارتباط فقط روی
+  127.0.0.1 با توکن تصادفی؛ سمت سرور فقط‌خواندنی است. اطلاعات حساس پوشانده می‌شود.
 * زبانهٔ «حساب»: تغییر نام، **کد بازیابی حساب** (از فایل خود بازی خوانده می‌شود) و
   شناسهٔ دستگاه با دکمهٔ «کپی»، باز کردن پوشهٔ ذخیره، **پشتیبان‌گیری** در یک فایل
   `*.fcbackup` و **بازیابی** آن در یک پروفایل تازه (روی همین یا کامپیوتر دیگر)، حذف پروفایل
@@ -116,10 +118,20 @@ game window under Wine).
 * **Debug mode** (off by default): `debug.config` next to `Fruitcraft.exe`
   (commented in Persian and English; also editable in Settings → Debug):
   `enabled`, `console`, `network`, `network_bodies`, `values`, `scenes`,
-  `errors`, `print`, `log_to_file`, `verbose`, `mask_secrets`. When on, the
-  launcher opens a debug console with the game's live requests, responses,
-  value and scene changes and errors (filter, pause, clear, copy, save),
-  streamed by the bootstrap into `fruitcraft-debug.log`. Secrets are masked.
+  `errors`, `print`, `log_to_file`, `verbose`, `mask_secrets`, `lua_console`.
+  When on, the game opens inside the **debug workbench** (0.2.4): one window,
+  three columns — LEFT the Lua console (built-in help, history, Tab
+  completion; eval/modify in the local game process only, off unless
+  `lua_console = 1`), CENTER the game itself (its window re-parented into the
+  column, aspect kept; docked over the column if Windows refuses), RIGHT the
+  inspector (live requests with type / status badges and pretty JSON, tables
+  of the profile snapshot, `Data.*` catalogs and player models with the game's
+  pictures, tools: re-sync, fetch fresh data, export JSON / CSV, clear cache,
+  save folder, scene list). The bootstrap talks to it over 127.0.0.1 with a
+  random per-session token. Server side it is read-only: it only repeats the
+  game's own read endpoints, and requests from console code to any other
+  endpoint are refused. The stream also goes to `fruitcraft-debug.log`.
+  Secrets are masked.
 * **Every profile is a separate game account** (Windows): the bootstrap gives
   profile N its own save folder (`Documents\fruitcraft-profile-N`, profile 1
   keeps the plain folder of older versions) - every engine call that names the
