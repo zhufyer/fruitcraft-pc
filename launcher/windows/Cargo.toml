@@ -1,6 +1,6 @@
 [package]
 name = "fruitcraft-launcher"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 rust-version = "1.74"
 description = "Fruitcraft PC launcher for Windows (profiles = accounts, server switch, borderless engine supervisor)"

@@ -128,7 +128,15 @@ game window under Wine).
   of the profile snapshot, `Data.*` catalogs and player models with the game's
   pictures, tools: re-sync, fetch fresh data, export JSON / CSV, clear cache,
   save folder, scene list). The bootstrap talks to it over 127.0.0.1 with a
-  random per-session token. Server side it is read-only: it only repeats the
+  random per-session token. Since 0.2.5 the requests pane shows the game's
+  encrypted API traffic (`edata=…`, XOR + base64) in plain text: each request
+  is captured before the game's own `xorEncrypt` and each answer after its own
+  `xorDecrypt` (both wrapped in the bootstrap, original files untouched), with
+  endpoint, query / form fields, headers, timing and pretty JSON — «متن ساده»
+  (decoded, default) and «خام» (raw wire). Real secrets (tokens, passwords,
+  restore key, device id, cookies) are masked; "Show secrets" reveals them on
+  this PC only. Console words `req`, `req <n>`, `last` print them.
+  Server side it is read-only: it only repeats the
   game's own read endpoints, and requests from console code to any other
   endpoint are refused. The stream also goes to `fruitcraft-debug.log`.
   Secrets are masked.

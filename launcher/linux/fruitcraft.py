@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover - checked by the Fruitcraft shell script
     sys.stderr.write("Pillow is required: sudo apt install python3-pil python3-pil.imagetk\n")
     raise
 
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 APP = "Fruitcraft"
 
 # ----------------------------------------------------------------- paths

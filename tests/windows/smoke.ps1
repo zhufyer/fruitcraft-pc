@@ -34,7 +34,7 @@
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Out,
-  [string] $Version = "0.2.4",
+  [string] $Version = "0.2.5",
   [string] $UpdateSetup = ""
 )
 $ErrorActionPreference = "Continue"
@@ -70,6 +70,8 @@ public static class W {
   // GetWindowText cannot read a control of another process either: WM_GETTEXT can
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendMessageSB(IntPtr h, uint m, IntPtr w, StringBuilder l);
   public static string CtlText(IntPtr h) { var s = new StringBuilder(4096); SendMessageSB(h, 0x000D, (IntPtr)4096, s); return s.ToString(); }
+  // the whole text of a big edit control (request detail, console output)
+  public static string CtlTextAll(IntPtr h) { int n = (int)SendMessage(h, 0x000E, IntPtr.Zero, IntPtr.Zero); var s = new StringBuilder(n + 2); SendMessageSB(h, 0x000D, (IntPtr)(n + 1), s); return s.ToString(); }
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc f, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   public static IntPtr ChildOfProcess(IntPtr parent, uint pid) {
@@ -500,6 +502,53 @@ function Play-Debug-Workbench {
   Check (@($net | Where-Object { $_.Line -match "NET READ POST player/load 200 \d+ms" }).Count -gt 0) "inspector: player/load shown as READ with status 200 and its duration"
   [void][W]::SetForegroundWindow($wb); Start-Sleep 1
   Shot "workbench-1-requests"
+  # readable traffic: the game encrypts its API calls (edata=..., XOR + base64);
+  # the detail shows them decoded (default) and raw (wire). The workbench opens
+  # the first player/load by itself.
+  Check (Wait-Until 30 { (Log-Lines "workbench: DECODED #").Count -gt 0 }) "readable traffic: answers decoded after the game's own decryption"
+  $decl = @(Log-Lines "workbench: DECODED #" | Where-Object { $_.Line -match " player/load: request via the game's xorEncrypt, answer \d+ chars via the game's (xorDecrypt|handler)" })
+  Note "[$tag] $(($decl | Select-Object -First 1).Line -replace '^.*workbench: ', '')"
+  Check ($decl.Count -gt 0) "readable traffic: player/load request captured before encryption and its answer after decryption"
+  Check (@(Log-Lines "workbench: NET READ POST player/load 200" | Where-Object { $_.Line -match "\(request decoded\)" }).Count -gt 0) "readable traffic: player/load request decoded (edata)"
+  $det = [W]::GetDlgItem($wb, 1203)
+  [void](Wait-Until 15 { ([W]::CtlTextAll($det)) -match '"avatar_id":\s*\d' })
+  $plain = [W]::CtlTextAll($det)
+  Note "[$tag] decoded view: $($plain.Length) chars, first line: $(($plain -split "`r`n")[0])"
+  Check ($plain -match "endpoint: player/load" -and $plain -match "view: متن ساده") "readable traffic: the detail opens in the decoded view (متن ساده)"
+  Check ($plain -match '"avatar_id":\s*\d+' -and $plain -match "response \(decoded JSON, via the game's") "readable traffic: player/load answer is readable JSON (avatar_id)"
+  Check ($plain -match "request \(decoded JSON, via the game's xorEncrypt\)" -and $plain -match "edata = ‹encrypted") "readable traffic: player/load request shown as JSON, edata marked as encrypted"
+  Check ($plain -match "── request headers ──" -and $plain -match "Content-Type: ") "readable traffic: request headers listed"
+  Check (-not ($plain -match '"restore_key":\s*"(?!\*\*\*")[^"]+')) "readable traffic: the restore key is masked in the decoded view"
+  [void][W]::SetForegroundWindow($wb); Start-Sleep 1
+  Shot "workbench-1b-decoded"
+  WB-Click $wb 1207 "view: raw"
+  $raw = [W]::CtlTextAll($det)
+  Check ($raw -match "view: خام" -and $raw -match "edata=" -and -not ($raw -match "avatar_id")) "readable traffic: the raw view shows the wire (edata=..., encrypted answer)"
+  Check ($raw -ne $plain) "readable traffic: raw and decoded views differ"
+  [void][W]::SetForegroundWindow($wb); Start-Sleep 1
+  Shot "workbench-1c-raw"
+  WB-Click $wb 1206 "view: decoded"
+  Check ((([W]::CtlTextAll($det)) -match '"avatar_id":\s*\d')) "readable traffic: back to the decoded view"
+  # show secrets: local only; checked without writing anything out
+  WB-Click $wb 1208 "show secrets"
+  Check (Wait-Until 10 { Log-Has "workbench: secrets shown locally for request #" }) "readable traffic: show secrets asks the game for the unmasked copy"
+  $shown = [W]::CtlTextAll($det)
+  Check ($shown -match "secrets: SHOWN" -and -not ($shown -match '"restore_key":\s*"\*\*\*"')) "readable traffic: show secrets reveals the restore key locally"
+  WB-Click $wb 1208 "hide secrets"
+  $hidden = [W]::CtlTextAll($det)
+  Check (-not ($hidden -match "secrets: SHOWN") -and -not ($hidden -match '"restore_key":\s*"(?!\*\*\*")[^"]+')) "readable traffic: hide secrets masks them again"
+  $shown = $null
+  # console words: req / req <n> / last print the decoded request + answer
+  $out = [W]::GetDlgItem($wb, 1001)
+  WB-Run $wb "req"
+  Check (Log-Has "workbench: console printed requests (List") "console: req lists the requests"
+  $id = $(if ($plain -match "^#(\d+) ") { $Matches[1] } else { "1" })
+  WB-Run $wb "req $id"
+  $ct = [W]::CtlTextAll($out)
+  Check ((Log-Has "workbench: console printed requests (One($id)") -and $ct -match '"avatar_id":\s*\d') "console: req $id prints player/load decoded (avatar_id)"
+  WB-Run $wb "last"
+  Check (Log-Has "workbench: console printed requests (Last") "console: last prints the newest answered request"
+  WB-Click $wb 1005 "clear console"
   # Lua console: eval is off by default, the button turns it on
   WB-Run $wb "return 6*7"
   Check (Log-Has "workbench: eval refused (lua_console = 0)") "console: Lua eval is off by default (lua_console = 0)"
@@ -573,6 +622,15 @@ function Play-Debug-Workbench {
   Check (@($ex | Where-Object Name -like "fruitcraft-table-*.csv").Count -gt 0) "tools: table exported as CSV"
   $j = $ex | Where-Object Name -like "fruitcraft-requests-*.json" | Select-Object -First 1
   if ($j) { Copy-Item $j.FullName (Join-Path $Out "workbench-requests.json") }
+  if ($j) {
+    $jl = @(Get-Content $j.FullName -Encoding utf8 | Where-Object { $_ -match '"endpoint":"player/load"' -and $_ -match '"response_decoded":"' })
+    $okx = $false
+    foreach ($l in $jl) {
+      $rawResp = $(if ($l -match '"response":"([^"]*)"') { $Matches[1] } else { "" })
+      if ($l -match '"response_decoded":"[^\n]*avatar_id' -and $rawResp -ne "" -and -not ($rawResp -match "avatar_id")) { $okx = $true }
+    }
+    Check $okx "tools: exported requests carry the decoded answer (avatar_id) beside the raw one"
+  }
   WB-Click $wb 1405 "clear cache"
   Check (Wait-Until 10 { Log-Has "workbench: tool clearcache ok=true" }) "tools: clear cache"
   WB-Click $wb 1407 "scenes"

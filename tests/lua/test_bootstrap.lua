@@ -28,6 +28,7 @@ local function run(case)
   write(dir .. "/config.lu", case.config or
     "_serverType = 'mycountry'; _isMyCountry = true; _mainLang = 'en'; application = { content = { width = 320, height = 480 } }")
   write(dir .. "/Scenes.Test.lu", "return { name = 'scene' }")
+  for name, text in pairs(case.files or {}) do write(dir .. "/" .. name, text) end
   if case.main ~= false then
     write(dir .. "/main.lu", case.main or [[
       _G.ran_main = true
@@ -513,6 +514,100 @@ do
   cmd('{"t":"refetch","seq":20,"endpoint":"store/buygoldpack"}')
   check(#r.requests == nb + 1 and (S.last("done") or ""):find('"ok":false', 1, true), "tools: no repeat of non-read endpoints")
   check(fruitcraftDecodeFlat('{"t":"x","a":"\\u06a9\\u0644\\n","n":-1.5,"b":true}').a == "کل\n", "bridge: command decoder (unicode escapes)")
+
+  -- 12. readable traffic: the game's own xorEncrypt / xorDecrypt are wrapped,
+  --     requests captured before encryption, answers after decryption
+  local TOOLBOX = [[
+module(..., package.seeall)
+local KEY = "pQ7z"
+local function bxor(a, b)
+  local r, m = 0, 1
+  for _ = 1, 8 do
+    local x, y = a % 2, b % 2
+    if x ~= y then r = r + m end
+    a, b, m = (a - x) / 2, (b - y) / 2, m * 2
+  end
+  return r
+end
+local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function unhex(s) return (s:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)) end
+function xorEncrypt(s)
+  local o = {}
+  for i = 1, #s do o[i] = string.char(bxor(s:byte(i), KEY:byte((i - 1) % #KEY + 1))) end
+  return hex(table.concat(o))
+end
+function xorDecrypt(s) if s == nil or s == "" then return nil end return unhex(xorEncrypt(unhex(s))) end
+]]
+  local GAME = [[
+local tb = require("Utils.Toolbox")
+function _G.gameRequest(url, plain, listener)
+  local wire = "edata=" .. tb.xorEncrypt(plain) .. "&version=2"
+  network.request(url, "POST", function(e)
+    e.response = tb.xorDecrypt(e.response)
+    if listener then listener(e) end
+  end, { body = wire, headers = { ["Content-Type"] = "application/x-www-form-urlencoded", Cookie = "sid=SESSIONCOOKIE77" } })
+end
+_G.gameToolbox = tb
+]]
+  local S2 = fake_socket()
+  local r2 = run({ socket = S2, files = { ["Utils.Toolbox.lu"] = TOOLBOX }, main = GAME,
+    env = { FRUITCRAFT_PROFILE = "1", FRUITCRAFT_DEVBRIDGE_PORT = "5556", FRUITCRAFT_DEVBRIDGE_TOKEN = TOKEN,
+      FRUITCRAFT_DEBUG_CONFIG = cfgdir .. "/debug.config" } })
+  check(r2.ok, "traffic: bootstrap runs with a game Toolbox: " .. tostring(r2.err))
+  check(fruitcraftTraffic.hooked == true, "traffic: the game's xorEncrypt / xorDecrypt are wrapped once Utils.Toolbox loads")
+  check(r2.log:find("readable traffic", 1, true) ~= nil, "traffic: the hook is logged")
+  local seen
+  gameRequest("https://iran.fruitcraft.ir/player/load", '{"udid":"REALDEVICE","client":"iOS","game_version":"1.9.10"}',
+    function(e) seen = e.response end)
+  local rq = S2.last("req") or ""
+  local id = tonumber(rq:match('"id":(%d+)'))
+  check(rq:find('"body":"edata=', 1, true) ~= nil, "traffic: the raw (wire) body is kept")
+  check(rq:find('"dec":"{\\"udid\\":\\"***\\",\\"client\\":\\"iOS\\",\\"game_version\\":\\"1.9.10\\"}"', 1, true) ~= nil,
+    "traffic: request captured before encryption (plain JSON, device id masked)")
+  check(rq:find('"via":"xorEncrypt"', 1, true) ~= nil, "traffic: request decoded from the game's own xorEncrypt call")
+  check(rq:find("Cookie: sid=***", 1, true) ~= nil and rq:find("Content-Type: application/x-www-form-urlencoded", 1, true) ~= nil,
+    "traffic: request headers listed, session cookie masked")
+  local answer = '{"status":true,"data":{"avatar_id":7,"name":"Ali","restore_key":"RKEY99887766","gold":120}}'
+  local wire = gameToolbox.xorEncrypt(answer)
+  check(wire ~= answer and not wire:find("avatar_id", 1, true), "traffic: the fake game encrypts like the real one")
+  fruitcraftTraffic.pending = nil -- (the line above was this test, not the game)
+  r2.requests[#r2.requests].listener({ status = 200, response = wire, responseHeaders = { ["Set-Cookie"] = "sid=NEWSESSION88; path=/", Server = "nginx" } })
+  check(seen == answer, "traffic: the game's own handler still decrypts its answer")
+  local rs, rd = S2.last("res") or "", S2.last("resdec") or ""
+  check(rs:find(wire, 1, true) ~= nil and not rs:find("avatar_id", 1, true), "traffic: raw answer (wire) sent as it came")
+  check(rd:find('"id":' .. tostring(id), 1, true) and rd:find('\\"avatar_id\\":7', 1, true) and rd:find('\\"name\\":\\"Ali\\"', 1, true),
+    "traffic: answer captured after decryption (readable keys like avatar_id)")
+  check(rd:find('"via":"xorDecrypt"', 1, true) ~= nil, "traffic: answer taken from the game's own xorDecrypt")
+  check(rd:find('\\"restore_key\\":\\"***\\"', 1, true) ~= nil, "traffic: restore key masked in the decoded answer")
+  check(rs:find("Set-Cookie: sid=***", 1, true) ~= nil and rs:find("Server: nginx", 1, true) ~= nil, "traffic: response headers, cookie masked")
+  check(fruitcraftTraffic.pending == nil, "traffic: xorDecrypt's inner xorEncrypt is not taken for a request")
+  local all = S2.all()
+  check(not all:find("RKEY99887766", 1, true) and not all:find("SESSIONCOOKIE77", 1, true) and not all:find("NEWSESSION88", 1, true)
+    and not all:find("REALDEVICE", 1, true), "traffic: no secret leaves the game unasked")
+  local function cmd2(line) S2.incoming[#S2.incoming + 1] = line r2.listeners.enterFrame({}) end
+  cmd2('{"t":"reveal","seq":40,"id":"' .. tostring(id) .. '"}')
+  local rv = S2.last("revealed") or ""
+  check(rv:find('"ok":true', 1, true) and rv:find("RKEY99887766", 1, true) and rv:find("REALDEVICE", 1, true)
+    and rv:find("SESSIONCOOKIE77", 1, true), "traffic: show secrets sends the unmasked copy on request (local)")
+  cmd2('{"t":"reveal","seq":41,"id":"99999"}')
+  check((S2.last("revealed") or ""):find('"ok":false', 1, true) ~= nil, "traffic: unknown request id -> ok false")
+  check(gameToolbox.xorEncrypt("abc") == "1133" .. "54", "traffic: the wrapped xorEncrypt returns what the original returns")
+  -- not decodable: plain bodies stay as they are
+  network.request("https://iran.fruitcraft.ir/cards/cardsjsonexport", "GET", function() end)
+  check(not (S2.last("req") or ""):find('"dec":', 1, true), "traffic: a request without edata has no decoded body")
+  -- fetch fresh: no game handler runs, the answer is decoded with the game's own xorDecrypt
+  local nb2 = #r2.requests
+  cmd2('{"t":"refetch","seq":42,"endpoint":"player/load"}')
+  check(#r2.requests == nb2 + 1, "traffic: fetch fresh sent")
+  local rq2 = S2.last("req") or ""
+  check(rq2:find('"replay":true', 1, true) and rq2:find('\\"client\\":\\"iOS\\"', 1, true) and rq2:find('"via":"xorDecrypt"', 1, true),
+    "traffic: the repeated request is decoded too (game's xorDecrypt of its edata)")
+  r2.requests[#r2.requests].listener({ status = 200, response = wire })
+  check((S2.last("resdec") or ""):find('\\"avatar_id\\":7', 1, true) ~= nil, "traffic: the repeated answer is decoded")
+  -- debug mode off: nothing is wrapped
+  local r3 = run({ files = { ["Utils.Toolbox.lu"] = TOOLBOX }, main = GAME, env = { FRUITCRAFT_PROFILE = "1",
+    FRUITCRAFT_DEBUG_CONFIG = "/nonexistent/debug.config" } })
+  check(r3.ok and fruitcraftTraffic.hooked == false, "traffic: debug mode off -> the game's functions are not wrapped")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))
