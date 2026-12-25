@@ -25,8 +25,7 @@ use crate::{debugcfg, logf};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::BitBlt;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
     CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect,
@@ -35,6 +34,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HBITMAP, HDC, HFONT, HGDIOBJ, PAINTSTRUCT, PS_SOLID,
     SRCCOPY, TRANSPARENT,
 };
+use windows_sys::Win32::Graphics::Gdi::{BitBlt, GetDC, GetTextExtentPoint32W, ReleaseDC};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     ImageList_Add, ImageList_Create, ImageList_Destroy, InitCommonControlsEx, SetWindowTheme,
@@ -133,6 +133,7 @@ const ICON: i32 = 28;
 const EM_SETSEL: u32 = 0x00B1;
 const EM_REPLACESEL: u32 = 0x00C2;
 const EM_SCROLLCARET: u32 = 0x00B7;
+const EM_GETRECT: u32 = 0x00B2;
 const EM_SETLIMITTEXT: u32 = 0x00C5;
 const EM_SETCUEBANNER: u32 = 0x1501;
 const EN_CHANGE: u32 = 0x0300;
@@ -1092,6 +1093,36 @@ impl Workbench {
         }
     }
 
+    /// How many monospace characters fit on one line of the console output
+    /// (its formatting rectangle over the width of the console font).
+    fn console_cols(&self) -> usize {
+        let h = self.ctl(ID_OUTPUT);
+        // SAFETY: our edit control; the DC is released before returning.
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            SendMessageW(h, EM_GETRECT, 0, &mut r as *mut RECT as LPARAM);
+            let width = r.right - r.left;
+            let dc = GetDC(h);
+            let old = SelectObject(dc, self.fonts.mono as HGDIOBJ);
+            let sample = wide("MMMMMMMMMM");
+            let mut sz: SIZE = std::mem::zeroed();
+            GetTextExtentPoint32W(dc, sample.as_ptr(), 10, &mut sz);
+            SelectObject(dc, old);
+            ReleaseDC(h, dc);
+            let cell = (sz.cx as f32 / 10.0).max(1.0);
+            // one cell of slack so a full line never touches the edge
+            ((width as f32 / cell) as usize).saturating_sub(1).max(20)
+        }
+    }
+
+    /// The built-in guide, re-flowed to the console column so it wraps
+    /// instead of scrolling sideways.
+    fn show_help(&mut self) {
+        let cols = self.console_cols();
+        self.append_output(&devbridge::wrap_to(devbridge::HELP, cols));
+        logf!("workbench: help shown (wrapped to {cols} columns)");
+    }
+
     fn next_seq(&mut self, p: Pending) -> u64 {
         self.seq += 1;
         self.pending.insert(self.seq, p);
@@ -1130,7 +1161,7 @@ impl Workbench {
         self.append_output(&shown);
         match code.trim() {
             "help" | "?" => {
-                self.append_output(devbridge::HELP);
+                self.show_help();
                 return;
             }
             "clear" | "cls" => {
@@ -1814,10 +1845,7 @@ impl Workbench {
     fn command(&mut self, id: usize, code: u32) {
         match (id, code) {
             (ID_RUN, BN_CLICKED) => self.run_input(),
-            (ID_HELP, BN_CLICKED) => {
-                self.append_output(devbridge::HELP);
-                logf!("workbench: help shown");
-            }
+            (ID_HELP, BN_CLICKED) => self.show_help(),
             (ID_CLEAR, BN_CLICKED) => set_text(self.ctl(ID_OUTPUT), ""),
             (ID_EVALON, BN_CLICKED) => self.turn_eval_on(),
             (ID_TAB_REQ, BN_CLICKED) => self.set_tab(0),

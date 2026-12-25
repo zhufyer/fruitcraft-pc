@@ -9,7 +9,8 @@ Pre-release (branch `v0.2.4`). Normal (non-debug) mode is unchanged.
 * **LEFT – Lua console**: built-in guide (`help`), history (Up / Down, kept in
   `fruitcraft-console-history.txt`), Tab completion of globals, table members,
   class methods and `Data.*` catalogs, helpers `dump`, `keys`, `scene`,
-  `snapshot`, `find`. Eval / modify runs in the local game process only and is
+  `snapshot`, `find`. The guide is re-flowed to the console column when it is
+  shown (long lines wrap with a hanging indent instead of scrolling sideways). Eval / modify runs in the local game process only and is
   OFF by default (`lua_console = 0`; the console's button or `eval on` turns it
   on and writes the file).
 * **CENTER – the game**: the engine's window is re-parented into the column as

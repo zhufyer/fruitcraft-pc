@@ -537,6 +537,12 @@ function Play-Debug-Workbench {
   WB-Run $wb "return dump(mainPlayer and mainPlayer.goldBuilding or scene(), 1)"
   [void][W]::SetForegroundWindow($wb); Start-Sleep 1
   Shot "workbench-2-console"
+  # the built-in guide wraps to the console column (no sideways scrolling)
+  WB-Click $wb 1004 "help again (wrapped)"
+  $hl = (Log-Lines "workbench: help shown (wrapped to " | Select-Object -Last 1).Line
+  Check ($hl -match "wrapped to (\d+) columns" -and [int]$Matches[1] -ge 20) "console: help wraps to the column width ($hl)"
+  [void][W]::SetForegroundWindow($wb); Start-Sleep 1
+  Shot "workbench-2b-help"
   # inspector: table of the game's own catalog with its pictures
   WB-Click $wb 1102 "tab: Table"
   Check (Wait-Until 20 { (Log-Lines "workbench: table Data.BaseCards:").Count -gt 0 -or (Log-Lines "workbench: table snapshot.cards:").Count -gt 0 }) "table: a catalog loaded on the Table tab"

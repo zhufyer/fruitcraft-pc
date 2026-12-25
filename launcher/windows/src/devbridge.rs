@@ -816,6 +816,77 @@ USEFUL NAMES
   Data.BaseAchievements                  composer          scenes
 ";
 
+/// Re-flows `text` so no line is wider than `cols` characters (the console
+/// uses a monospace font), breaking at spaces. A continuation line keeps the
+/// original indent, or hangs under the description of an aligned
+/// `name    description` line, so the help stays readable in a narrow column.
+pub fn wrap_to(text: &str, cols: usize) -> String {
+    let cols = cols.max(20);
+    let mut out = String::new();
+    for line in text.split('\n') {
+        let line = line.trim_end_matches('\r');
+        let chars: Vec<char> = line.chars().collect();
+        if chars.len() <= cols {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        let indent = chars.iter().take_while(|c| **c == ' ').count();
+        // an aligned description: the first run of 2+ spaces after the indent
+        let mut hang = indent + 2;
+        let mut i = indent;
+        while i + 1 < chars.len() {
+            if chars[i] == ' ' && chars[i + 1] == ' ' && i > indent {
+                let mut j = i;
+                while j < chars.len() && chars[j] == ' ' {
+                    j += 1;
+                }
+                if j < chars.len() {
+                    hang = j;
+                }
+                break;
+            }
+            i += 1;
+        }
+        if hang > cols / 2 {
+            hang = (indent + 2).min(cols / 2);
+        }
+        let mut rest: &[char] = &chars;
+        let mut first = true;
+        while !rest.is_empty() {
+            let lead = if first { 0 } else { hang };
+            let room = cols - lead;
+            let (piece, next): (&[char], &[char]) = if rest.len() <= room {
+                (rest, &[])
+            } else {
+                // last space that fits (not inside the leading indent)
+                let floor = if first { indent + 1 } else { 1 };
+                match (floor..=room).rev().find(|&k| rest[k] == ' ') {
+                    Some(k) => {
+                        let mut end = k;
+                        while end > 0 && rest[end - 1] == ' ' {
+                            end -= 1;
+                        }
+                        let mut start = k;
+                        while start < rest.len() && rest[start] == ' ' {
+                            start += 1;
+                        }
+                        (&rest[..end], &rest[start..])
+                    }
+                    None => (&rest[..room], &rest[room..]),
+                }
+            };
+            out.extend(std::iter::repeat(' ').take(lead));
+            out.extend(piece.iter());
+            out.push('\n');
+            rest = next;
+            first = false;
+        }
+    }
+    out.pop();
+    out
+}
+
 /// The workbench's three columns: left (console) : center (game) : right
 /// (inspector) = 18 : 50 : 18 of the room left after four even gutters.
 pub fn columns(client: Rect, gutter: i32, top: i32) -> (Rect, Rect, Rect) {
@@ -1069,6 +1140,43 @@ mod tests {
         let g2 = fit_aspect(Rect::new(0, 0, 1000, 300), 16, 9);
         assert_eq!((g2.w, g2.h), (533, 300));
         assert_eq!(g2.x, (1000 - 533) / 2);
+    }
+
+    #[test]
+    fn help_wraps_to_the_column() {
+        for cols in [20, 28, 36, 44, 60] {
+            let w = wrap_to(HELP, cols);
+            for l in w.lines() {
+                assert!(l.chars().count() <= cols, "{cols}: {l:?}");
+            }
+            // nothing lost: the same text in the same order (a name longer
+            // than the column is cut, never dropped)
+            let ink = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+            assert_eq!(ink(&w), ink(HELP), "{cols}");
+            if cols >= 28 {
+                let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+                assert_eq!(words(&w), words(HELP), "{cols}");
+            }
+        }
+        // wide enough: unchanged
+        assert_eq!(wrap_to(HELP, 200), HELP);
+        // an aligned line hangs under its description
+        let w = wrap_to(
+            "  dump(x [, depth])   readable view of a table (default depth 2)",
+            44,
+        );
+        let lines: Vec<&str> = w.lines().collect();
+        assert_eq!(lines[0], "  dump(x [, depth])   readable view of a");
+        assert!(
+            lines[1].starts_with(&format!("{}table", " ".repeat(22))),
+            "{w}"
+        );
+        // a plain paragraph line keeps its indent + 2
+        let w = wrap_to(
+            "  The connection is 127.0.0.1 only, with a random token",
+            30,
+        );
+        assert!(w.lines().skip(1).all(|l| l.starts_with("    ")), "{w}");
     }
 
     #[test]
