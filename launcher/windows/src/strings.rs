@@ -9,8 +9,8 @@ pub const TAB_ACCOUNT: &str = "حساب";
 pub const TAB_SETTINGS: &str = "تنظیمات";
 
 pub const NEW_PROFILE: &str = "+  پروفایل تازه";
-pub const PROFILE_SUB_NEW: &str = "حساب تازه · هنوز بازی نشده";
-pub const PROFILE_SUB_READY: &str = "حساب جدا · کد بازیابی دارد";
+pub const PROFILE_SUB_NEW: &str = "حساب تازه";
+pub const PROFILE_SUB_READY: &str = "کد بازیابی دارد";
 pub const PROFILE_SUB_PLAYED: &str = "حساب جدا";
 
 pub const PLAY: &str = "بازی";
@@ -327,9 +327,15 @@ pub fn league_value(id: i64) -> String {
     format!("لیگ {}", persian_number(&id.to_string()))
 }
 
-/// Persian "1280×720" for the window summary / size box.
+/// Persian "1280×720" for the size box (plain text the box parses back).
 pub fn resolution_fa(w: u32, h: u32) -> String {
     persian_number(&resolution(w, h))
+}
+
+/// The same for drawn labels: kept left-to-right (width first) inside
+/// right-to-left text.
+pub fn resolution_label(w: u32, h: u32) -> String {
+    format!("\u{202A}{}\u{202C}", resolution_fa(w, h))
 }
 
 pub const SET_GENERAL: &str = "عمومی";
@@ -589,6 +595,11 @@ mod tests {
         assert!(!is_default_profile_name("پروفایل") && !is_default_profile_name("Ali"));
         assert!(!is_default_profile_name("پروفایل اصلی"));
         assert_eq!(resolution_fa(1280, 720), "۱۲۸۰×۷۲۰");
+        assert!(resolution_label(1280, 720).starts_with('\u{202A}'));
+        assert_eq!(
+            crate::settings::parse_size(&resolution_fa(1366, 768)),
+            Some((1366, 768))
+        );
         assert_eq!(of_count(3, 12), "۳ از ۱۲");
     }
 }

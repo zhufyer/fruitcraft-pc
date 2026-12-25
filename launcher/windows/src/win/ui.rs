@@ -1146,9 +1146,9 @@ impl Ui {
                         }
                     })
                     .collect();
-                let league_icon = s
-                    .league_id
-                    .map(|n| format!("Assets-SD/League/League ICON {n}.png"));
+                // league 0 = not in a league yet (the game has no icon for it)
+                let league = s.league_id.filter(|n| *n > 0);
+                let league_icon = league.map(|n| format!("Assets-SD/League/League ICON {n}.png"));
                 let res: [(&str, Option<String>, Option<String>); 9] = [
                     (
                         "gold",
@@ -1175,11 +1175,7 @@ impl Ui {
                         Some("Assets-SD/Heroes/powerIcon-Small.png".into()),
                         s.power.map(num),
                     ),
-                    (
-                        "league",
-                        league_icon,
-                        s.league_id.map(strings::league_value),
-                    ),
+                    ("league", league_icon, league.map(strings::league_value)),
                     (
                         "won",
                         Some("Assets-SD/General/FC-tick.png".into()),
@@ -1212,6 +1208,8 @@ impl Ui {
             AccSub::Achievements => s
                 .achievement_list
                 .iter()
+                .filter(|a| !a.locked)
+                .chain(s.achievement_list.iter().filter(|a| a.locked))
                 .map(|a| TileInfo {
                     icon: a.icon.clone(),
                     name: a
@@ -2349,7 +2347,7 @@ impl Ui {
             GraphicsChoice::Auto => strings::GRAPHICS_AUTO,
             GraphicsChoice::Software => strings::GRAPHICS_SAFE,
         };
-        let size = strings::resolution_fa(s.window_size.0, s.window_size.1);
+        let size = strings::resolution_label(s.window_size.0, s.window_size.1);
         let window = match s.window {
             WindowMode::Fullscreen => strings::WINDOW_FULL.to_string(),
             WindowMode::Windowed => format!("{} {size}", strings::WINDOW_WINDOWED),
@@ -2795,7 +2793,7 @@ impl Ui {
                 strings::SET_SCALE_SUB,
                 RESOLUTIONS
                     .iter()
-                    .map(|(w, h)| strings::resolution_fa(*w, *h))
+                    .map(|(w, h)| strings::resolution_label(*w, *h))
                     .chain(std::iter::once(strings::RES_CUSTOM.to_string()))
                     .collect(),
                 res,

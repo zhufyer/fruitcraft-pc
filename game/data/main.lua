@@ -586,6 +586,10 @@ local function icon_for(card, fruits)
 end
 
 local last_snapshot
+-- the last player/load answer's data (decoded in memory, never sent anywhere):
+-- the building levels live there until the game builds its Building models
+-- (it does so only when a buildings screen opens)
+local last_load
 local function write_snapshot(reason)
   local p = rawget(_G, "mainPlayer")
   if type(p) ~= "table" then return false end
@@ -718,6 +722,31 @@ local function write_snapshot(reason)
   add_building("defense", field(tribe_for_buildings, "defensiveBuilding"), "tribe")
   add_building("offense", field(tribe_for_buildings, "offensiveBuilding"), "tribe")
   add_building("cooldown", field(tribe_for_buildings, "cooldownBuilding"), "tribe")
+  -- not built yet: the levels from player/load (gold_building_level, ...;
+  -- tribe.mainhall_building_level, ...) with the game's own building art
+  local have = {}
+  for _, b in ipairs(buildings) do have[b.key] = true end
+  local function add_raw(key, level, assigned, owner)
+    level = tonumber(level)
+    if have[key] or not level then return end
+    local n_cards = 0
+    if type(assigned) == "table" then for _ in pairs(assigned) do n_cards = n_cards + 1 end end
+    buildings[#buildings + 1] = { key = key, owner = owner, level = level, cards = n_cards,
+      image = "Assets-SD/" .. BUILDING_ART[key], source = "player/load" }
+    have[key] = true
+  end
+  if type(last_load) == "table" then
+    local raw = last_load
+    add_raw("gold", field(raw, "gold_building_level"), field(raw, "gold_building_assigned_cards"), "player")
+    add_raw("bank", field(raw, "bank_building_level"), nil, "player")
+    local rt = field(raw, "tribe")
+    if type(rt) == "table" then
+      add_raw("mainhall", field(rt, "mainhall_building_level"), nil, "tribe")
+      add_raw("defense", field(rt, "defense_building_level"), field(raw, "defense_building_assigned_cards"), "tribe")
+      add_raw("offense", field(rt, "offense_building_level"), field(raw, "offense_building_assigned_cards"), "tribe")
+      add_raw("cooldown", field(rt, "cooldown_building_level"), nil, "tribe")
+    end
+  end
 
   -- the avatar the player picked: player/load "avatar_id" -> Models.Player sets
   -- mainPlayer.avatar = Data.Avatars.getAvatarByID(avatar_id), a Models.Avatar
@@ -877,14 +906,17 @@ if type(network) == "table" and type(network.request) == "function" then
         else
           failures = 0
           fclog("net", "player/load ok, status=" .. tostring(event.status))
+          local okj, json = pcall(require, "json")
+          local okd, data = false, nil
+          if okj and type(json) == "table" and type(event.response) == "string" then
+            okd, data = pcall(json.decode, event.response)
+          end
+          if okd and type(data) == "table" and type(data.data) == "table" then
+            last_load = data.data
+          end
           if not schema_logged then
             schema_logged = true
             -- the answer's shape (key names and types only, never values)
-            local okj, json = pcall(require, "json")
-            local okd, data = false, nil
-            if okj and type(json) == "table" and type(event.response) == "string" then
-              okd, data = pcall(json.decode, event.response)
-            end
             if okd and type(data) == "table" then
               fclog("schema", "player/load: " .. key_list(data))
               if type(data.data) == "table" then

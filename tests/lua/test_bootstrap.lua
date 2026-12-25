@@ -313,5 +313,25 @@ do
   check(text:find('"image":"Assets-SD/Avatars/Avatar12.png"', 1, true) ~= nil, "snapshot: avatar from the id alone")
 end
 
+-- 10. buildings before the game builds its models: the levels from player/load
+do
+  local r = run({ env = { FRUITCRAFT_PROFILE = "3", FRUITCRAFT_PROFILE_ISOLATION = "1" } })
+  check(r.ok, "bootstrap runs (raw buildings): " .. tostring(r.err))
+  local answer = { data = { gold_building_level = 4, bank_building_level = 2, gold_building_assigned_cards = { 1, 2 },
+    defense_building_assigned_cards = { 5 }, tribe = { name = "T", mainhall_building_level = 3, defense_building_level = 1 } } }
+  package.loaded["json"] = { decode = function() return answer end }
+  network.request("https://iran.fruitcraft.ir/player/load", "POST", function() end)
+  r.requests[#r.requests].listener({ status = 200, response = "{}" })
+  package.loaded["json"] = nil
+  _G.mainPlayer = { name = "P", level = 2, goldBuilding = nil }
+  check(fruitcraftWriteSnapshot("raw") == true, "snapshot written (raw buildings)")
+  local text = read(r.docs .. "/fruitcraft-profile-3/profile-snapshot.json") or ""
+  check(text:find('"key":"gold"', 1, true) ~= nil and text:find('"level":4', 1, true) ~= nil and text:find('"cards":2', 1, true) ~= nil,
+    "raw buildings: gold mine level 4 with 2 cards")
+  check(text:find('"key":"bank"', 1, true) ~= nil and text:find('"image":"Assets-SD/Buildings/FC-bank.png"', 1, true) ~= nil, "raw buildings: bank with the game's art")
+  check(text:find('"key":"mainhall"', 1, true) ~= nil and text:find('"key":"defense"', 1, true) ~= nil
+    and text:find('"key":"offense"', 1, true) == nil, "raw buildings: the tribe's buildings that have a level")
+end
+
 print(string.format("%d passed, %d failed", passed, failures))
 os.exit(failures == 0 and 0 or 1)
