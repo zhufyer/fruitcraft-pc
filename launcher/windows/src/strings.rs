@@ -9,8 +9,8 @@ pub const TAB_ACCOUNT: &str = "حساب";
 pub const TAB_SETTINGS: &str = "تنظیمات";
 
 pub const NEW_PROFILE: &str = "+  پروفایل تازه";
-pub const PROFILE_SUB_NEW: &str = "حساب تازه · هنوز بازی نشده";
-pub const PROFILE_SUB_READY: &str = "حساب جدا · کد بازیابی دارد";
+pub const PROFILE_SUB_NEW: &str = "حساب تازه";
+pub const PROFILE_SUB_READY: &str = "کد بازیابی دارد";
 pub const PROFILE_SUB_PLAYED: &str = "حساب جدا";
 
 pub const PLAY: &str = "بازی";
@@ -19,15 +19,15 @@ pub const CHECKING: &str = "در حال بررسی…";
 
 pub const HERO_TITLE: &str = "نبرد میوه‌ها، حالا روی کامپیوتر";
 pub const HERO_TEXT: &str =
-    "همان بازی اصلی فروت‌کرفت، بدون تغییر، با پنجرهٔ بزرگ و بی‌حاشیه. هر پروفایل یک حساب جدای بازی است.";
+    "همان بازی اصلی فروت‌کرفت، بدون تغییر؛ پنجره‌ای، بدون حاشیه یا تمام‌صفحه و در هر اندازه. هر پروفایل یک حساب جدای بازی است.";
 pub const NEWS: [(&str, &str); 3] = [
     (
-        "کارت حساب هر پروفایل",
-        "نام، سطح، کد بازیابی، دستاوردها و قهرمان‌ها و کارت‌های هر حساب، همان‌طور که بازی آخرین بار دید.",
+        "پنجرهٔ بازی به انتخاب تو",
+        "پنجره‌ای، بدون حاشیه یا تمام‌صفحه؛ اندازهٔ آماده یا دلخواه و جای پنجره به خاطر سپرده می‌شود. F11 تمام‌صفحه.",
     ),
     (
-        "پروفایل‌های بی‌شمار",
-        "هر تعداد پروفایل که بخواهی؛ هر پروفایل یک حساب جدای بازی است. ساخت، تغییر نام و حذف آزاد.",
+        "ساختمان‌ها و دستاوردها",
+        "ساختمان‌ها، منابع و همهٔ دستاوردهای هر حساب با تصاویر خود بازی؛ حذف امن پروفایل با سطل، کلیک راست یا Delete.",
     ),
     (
         "حالت دیباگ",
@@ -60,12 +60,29 @@ pub const SET_GRAPHICS: &str = "گرافیک";
 pub const SET_GRAPHICS_SUB: &str = "ایمن: اجرای نرم‌افزاری برای کارت گرافیک قدیمی";
 pub const GRAPHICS_AUTO: &str = "خودکار";
 pub const GRAPHICS_SAFE: &str = "ایمن";
-pub const SET_WINDOW: &str = "حالت نمایش";
-pub const SET_WINDOW_SUB: &str = "بدون نوار عنوان؛ F11 در بازی بین این دو جابه‌جا می‌کند";
+pub const SET_WINDOW: &str = "حالت نمایش بازی";
+pub const SET_WINDOW_SUB: &str = "پیش‌فرض پنجره‌ای؛ F11 در بازی تمام‌صفحه را روشن و خاموش می‌کند";
 pub const WINDOW_FULL: &str = "تمام‌صفحه";
-pub const WINDOW_WINDOWED: &str = "پنجرهٔ بزرگ";
-pub const SET_SCALE: &str = "اندازهٔ پنجره";
-pub const SET_SCALE_SUB: &str = "برای حالت «پنجرهٔ بزرگ»، نسبت به صفحه";
+pub const WINDOW_WINDOWED: &str = "پنجره‌ای";
+pub const WINDOW_BORDERLESS: &str = "پنجره بدون حاشیه";
+pub const SET_SCALE: &str = "اندازهٔ پنجرهٔ بازی";
+pub const SET_SCALE_SUB: &str = "اندازهٔ داخل پنجره؛ اگر جا نشود بزرگ‌ترین اندازه‌ای که جا می‌شود";
+pub const RES_CUSTOM: &str = "دلخواه";
+pub const SET_CUSTOM: &str = "اندازهٔ دلخواه (عرض × ارتفاع)";
+pub const SET_CUSTOM_SUB: &str = "حداکثر به اندازهٔ صفحه؛ تصویر ۱۶:۹ با حاشیه";
+pub const APPLY: &str = "اعمال";
+pub const SIZE_SAVED: &str = "اندازهٔ پنجره ذخیره شد.";
+pub const SIZE_BAD: &str = "اندازه را مثل 1440x810 بنویس.";
+pub const SET_REMEMBER: &str = "اندازه و جای پنجره را به خاطر بسپار";
+pub const SET_REMEMBER_SUB: &str =
+    "اندازهٔ پنجره را با کشیدن لبه‌ها عوض کن؛ دفعهٔ بعد همان‌جا باز می‌شود";
+pub const DISP_NOTE: &str =
+    "F11 در بازی: تمام‌صفحه ↔ حالت انتخاب‌شده. در حالت پنجره‌ای پنجره را می‌شود جابه‌جا و بزرگ و کوچک کرد؛ تصویر بازی ۱۶:۹ می‌ماند.";
+pub const SET_DISPLAY: &str = "نمایش";
+
+pub fn resolution(w: u32, h: u32) -> String {
+    format!("{w}×{h}")
+}
 pub const OPEN_LOGS: &str = "پوشهٔ لاگ‌ها";
 
 pub fn about(version: &str) -> String {
@@ -128,16 +145,6 @@ pub fn server_unreachable(host: &str) -> String {
 }
 
 pub const ALL_PROFILES_EXIST: &str = "پروفایل تازه ساخته نشد.";
-
-pub fn confirm_delete(name: &str) -> String {
-    format!(
-        "پروفایل «{name}» از لانچر حذف شود؟\n\n\
-         اطلاعات بازی روی کامپیوتر می‌ماند، ولی برای برگرداندن این حساب به پشتیبان یا کد بازیابی‌اش نیاز داری.\n\
-         اگر هنوز پشتیبان نگرفته‌ای، «انصراف» را بزن و اول پشتیبان بگیر."
-    )
-}
-
-pub const LAST_PROFILE: &str = "آخرین پروفایل را نمی‌شود حذف کرد.";
 
 pub fn confirm_restore(name: &str, key: Option<&str>) -> String {
     let key = key
@@ -225,8 +232,144 @@ pub const TAB_INFO: &str = "درباره";
 pub const SUB_HEROES: &str = "قهرمان‌ها";
 pub const SUB_CARDS: &str = "کارت‌ها";
 pub const SUB_MANAGE: &str = "مدیریت";
+pub const SUB_BUILDINGS: &str = "ساختمان‌ها";
+pub const SUB_ACHIEVEMENTS: &str = "دستاوردها";
+pub const EMPTY_BUILDINGS: &str = "هنوز ساختمان یا منبعی از این حساب دیده نشده.";
+pub const EMPTY_ACHIEVEMENTS: &str = "فهرست دستاوردها بعد از اولین اجرای بازی دیده می‌شود.";
+pub const ACH_UNLOCKED: &str = "باز شده";
+pub const ACH_LOCKED: &str = "قفل";
+pub const TRIBE: &str = "قبیله";
+
+/// Persian name of a building by its snapshot key.
+pub fn building_name(key: &str) -> &'static str {
+    match key {
+        "gold" => "معدن طلا",
+        "bank" => "بانک",
+        "mainhall" => "تالار قبیله",
+        "defense" => "ساختمان دفاع",
+        "offense" => "ساختمان حمله",
+        "cooldown" => "استراحتگاه",
+        _ => "ساختمان",
+    }
+}
+
+pub fn building_line(
+    level: Option<i64>,
+    max: Option<i64>,
+    cards: Option<i64>,
+    tribe: bool,
+) -> String {
+    let mut parts = Vec::new();
+    if tribe {
+        parts.push(TRIBE.to_string());
+    }
+    match (level, max) {
+        (Some(l), Some(m)) if m > 0 => parts.push(format!(
+            "سطح {} از {}",
+            persian_number(&l.to_string()),
+            persian_number(&m.to_string())
+        )),
+        (Some(l), _) => parts.push(format!("سطح {}", persian_number(&l.to_string()))),
+        _ => {}
+    }
+    if let Some(c) = cards.filter(|c| *c > 0) {
+        parts.push(format!("{} کارت", persian_number(&c.to_string())));
+    }
+    parts.join("  ·  ")
+}
+
+/// Resource tiles: label by key.
+pub fn resource_name(key: &str) -> &'static str {
+    match key {
+        "gold" => "سکه",
+        "nectar" => "نکتار",
+        "xp" => "تجربه",
+        "level" => "سطح",
+        "power" => "قدرت",
+        "league" => "لیگ",
+        "rank" => "رتبه",
+        "won" => "پیروزی‌ها",
+        "lost" => "شکست‌ها",
+        "tribe" => "قبیله",
+        _ => "",
+    }
+}
+/// A name the launcher gave ("پروفایل ۳" / "پروفایل 3"), not one the player typed.
+pub fn is_default_profile_name(name: &str) -> bool {
+    let Some(rest) = name.trim().strip_prefix("پروفایل") else {
+        return false;
+    };
+    let rest = rest.trim();
+    !rest.is_empty()
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('۰'..='۹').contains(&c))
+}
+
+/// "۳ از ۱۲"
+pub fn of_count(a: i64, b: i64) -> String {
+    format!(
+        "{} از {}",
+        persian_number(&a.to_string()),
+        persian_number(&b.to_string())
+    )
+}
+
+pub fn buildings_count(n: usize) -> String {
+    format!("{} ساختمان", persian_digits(n))
+}
+
+pub fn achievement_fallback(id: i64) -> String {
+    format!("دستاورد #{}", persian_number(&id.to_string()))
+}
+
+pub fn league_value(id: i64) -> String {
+    format!("لیگ {}", persian_number(&id.to_string()))
+}
+
+/// Persian "1280×720" for the size box (plain text the box parses back).
+pub fn resolution_fa(w: u32, h: u32) -> String {
+    persian_number(&resolution(w, h))
+}
+
+/// The same for drawn labels: kept left-to-right (width first) inside
+/// right-to-left text.
+pub fn resolution_label(w: u32, h: u32) -> String {
+    format!("\u{202A}{}\u{202C}", resolution_fa(w, h))
+}
+
 pub const SET_GENERAL: &str = "عمومی";
 pub const SET_DEBUG: &str = "دیباگ";
+// profile delete / context menu
+pub const MENU_RENAME: &str = "تغییر نام";
+pub const MENU_BACKUP: &str = "پشتیبان‌گیری";
+pub const MENU_DELETE: &str = "حذف پروفایل";
+pub const TAG_DELETE: &str = "DELETE";
+pub const DEL_WIPE: &str = "حذف اطلاعات ذخیره‌شده این پروفایل هم";
+pub const DEL_WIPE_SUB: &str = "پوشهٔ ذخیرهٔ بازی هم پاک شود (برگشت‌ناپذیر)";
+pub const DEL_BACKUP_FIRST: &str = "اول پشتیبان بگیر";
+pub const DEL_LAST: &str = "این آخرین پروفایل است؛ بعد از حذف، یک «پروفایل ۱» تازه ساخته می‌شود.";
+pub const DEL_KEEP_NOTE: &str =
+    "اطلاعات ذخیره‌شده روی کامپیوتر می‌ماند؛ با پشتیبان یا کد بازیابی می‌شود حساب را برگرداند.";
+pub const DEL_WIPE_NOTE: &str =
+    "پوشهٔ ذخیرهٔ این پروفایل هم پاک می‌شود. بدون پشتیبان یا کد بازیابی، این حساب برنمی‌گردد.";
+
+pub fn delete_title(name: &str) -> String {
+    format!("«{name}» حذف شود؟")
+}
+
+pub fn delete_text(name: &str, has_code: bool) -> String {
+    let code = if has_code {
+        "کد بازیابی این حساب را در کارت حساب داری؛ اگر لازم است آن را جایی نگه دار."
+    } else {
+        "این حساب هنوز کد بازیابی ندارد."
+    };
+    format!("پروفایل «{name}» از فهرست لانچر برداشته می‌شود. {code}")
+}
+
+pub fn deleted(name: &str) -> String {
+    format!("پروفایل «{name}» حذف شد.")
+}
 
 pub const PLAYER_NO_NAME: &str = "هنوز بی‌نام";
 pub const NAME_TEMPORARY: &str = "نام موقت";
@@ -447,5 +590,16 @@ mod tests {
         assert_eq!(profile_title(3), "پروفایل ۳");
         assert_eq!(persian_number("0.2.2"), "۰٫۲٫۲");
         assert!(about("0.2.2").contains("۰٫۲٫۲"));
+        assert!(is_default_profile_name("پروفایل ۱") && is_default_profile_name("پروفایل 12"));
+        assert!(is_default_profile_name(&profile_title(37)));
+        assert!(!is_default_profile_name("پروفایل") && !is_default_profile_name("Ali"));
+        assert!(!is_default_profile_name("پروفایل اصلی"));
+        assert_eq!(resolution_fa(1280, 720), "۱۲۸۰×۷۲۰");
+        assert!(resolution_label(1280, 720).starts_with('\u{202A}'));
+        assert_eq!(
+            crate::settings::parse_size(&resolution_fa(1366, 768)),
+            Some((1366, 768))
+        );
+        assert_eq!(of_count(3, 12), "۳ از ۱۲");
     }
 }

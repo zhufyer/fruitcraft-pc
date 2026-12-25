@@ -18,7 +18,7 @@
 pub use crate::geom::Rect;
 use crate::graphics::GraphicsChoice;
 use crate::server::ServerChoice;
-use crate::settings::{WindowMode, WINDOW_SCALES};
+use crate::settings::{WindowMode, RESOLUTIONS};
 
 pub const WIDTH: i32 = 1000;
 pub const HEIGHT: i32 = 640;
@@ -65,21 +65,32 @@ impl Tab {
 pub enum AccSub {
     Heroes,
     Cards,
+    /// The player's and the tribe's buildings, then the resources.
+    Buildings,
+    Achievements,
     Manage,
 }
 
 impl AccSub {
-    pub const ALL: [AccSub; 3] = [AccSub::Heroes, AccSub::Cards, AccSub::Manage];
+    pub const ALL: [AccSub; 5] = [
+        AccSub::Heroes,
+        AccSub::Cards,
+        AccSub::Buildings,
+        AccSub::Achievements,
+        AccSub::Manage,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetSub {
     General,
+    /// Game window: mode, size, remember.
+    Display,
     Debug,
 }
 
 impl SetSub {
-    pub const ALL: [SetSub; 2] = [SetSub::General, SetSub::Debug];
+    pub const ALL: [SetSub; 3] = [SetSub::General, SetSub::Display, SetSub::Debug];
 }
 
 /// Something clickable.
@@ -96,8 +107,23 @@ pub enum Hit {
     SetSub(SetSub),
     Server(ServerChoice),
     Graphics(GraphicsChoice),
-    Window(WindowMode),
-    Scale(u32),
+    /// Display page: game window mode.
+    Mode(WindowMode),
+    /// Display page: `RESOLUTIONS[i]`.
+    Res(usize),
+    /// Display page: the custom size segment / its apply button / remember switch.
+    ResCustom,
+    ApplySize,
+    Remember,
+    /// The trash icon of profile row `i`.
+    RowDelete(usize),
+    /// Profile context menu.
+    Menu(MenuItem),
+    /// Delete dialog.
+    DelConfirm,
+    DelCancel,
+    DelBackup,
+    DelWipe,
     SaveName,
     CopyCode,
     CopyDevice,
@@ -121,6 +147,18 @@ pub enum Hit {
     UpdateLater,
 }
 
+/// Entries of a profile row's context menu (right click).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    Rename,
+    Backup,
+    Delete,
+}
+
+impl MenuItem {
+    pub const ALL: [MenuItem; 3] = [MenuItem::Rename, MenuItem::Backup, MenuItem::Delete];
+}
+
 /// What the window shows (decides what is clickable where).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View {
@@ -132,6 +170,10 @@ pub struct View {
     pub scroll: i32,
     /// The update dialog is open (only its buttons are clickable).
     pub dialog: bool,
+    /// The delete dialog is open (only its controls are clickable).
+    pub del: bool,
+    /// A profile context menu is open at this y (only its entries are clickable).
+    pub menu: Option<i32>,
 }
 
 // ------------------------------------------------------------------ chrome
@@ -212,16 +254,52 @@ pub fn scroll_thumb(profiles: usize, scroll: i32) -> Option<Rect> {
     Some(Rect::new(LIST.x, y, 3, h))
 }
 
+/// Trash icon at the left end of a row (shown on hover / for the selected row).
+pub fn row_trash(row: Rect) -> Rect {
+    Rect::new(row.x + 4, row.y + (row.h - 30) / 2, 30, 30)
+}
+/// Width at the left of a row taken by the trash icon.
+pub const ROW_TRASH_W: i32 = 36;
+
 pub fn row_avatar(row: Rect) -> Rect {
     Rect::new(row.right() - 10 - 36, row.y + 8, 36, 36)
 }
 
 pub fn row_name(row: Rect) -> Rect {
-    Rect::new(row.x + 8, row.y + 5, row.w - 8 - 10 - 36 - 10, 24)
+    Rect::new(
+        row.x + ROW_TRASH_W,
+        row.y + 5,
+        row.w - ROW_TRASH_W - 10 - 36 - 10,
+        24,
+    )
 }
 
 pub fn row_sub(row: Rect) -> Rect {
-    Rect::new(row.x + 8, row.y + 28, row.w - 8 - 10 - 36 - 10, 20)
+    Rect::new(
+        row.x + ROW_TRASH_W,
+        row.y + 28,
+        row.w - ROW_TRASH_W - 10 - 36 - 10,
+        20,
+    )
+}
+
+/// The profile context menu, next to the row it belongs to (in the main area,
+/// left of the sidebar), kept inside the window.
+pub const MENU_W: i32 = 210;
+pub const MENU_ITEM_H: i32 = 40;
+pub fn menu(y: i32) -> Rect {
+    let h = MenuItem::ALL.len() as i32 * MENU_ITEM_H + 16;
+    let y = y.clamp(TITLE_H + 8, BOTTOM_Y - 8 - h);
+    Rect::new(MAIN_W - 10 - MENU_W, y, MENU_W, h)
+}
+pub fn menu_item(y: i32, i: usize) -> Rect {
+    let m = menu(y);
+    Rect::new(
+        m.x + 8,
+        m.y + 8 + i as i32 * MENU_ITEM_H,
+        m.w - 16,
+        MENU_ITEM_H,
+    )
 }
 
 // ------------------------------------------------------------------ bottom bar
@@ -278,16 +356,19 @@ pub const ACH_BAR: Rect = Rect::new(
     10,
 );
 
+const SUB_W: i32 = 106;
+const SUB_STEP: i32 = 112;
 pub fn acc_sub(s: AccSub) -> Rect {
-    let i = match s {
-        AccSub::Heroes => 0,
-        AccSub::Cards => 1,
-        AccSub::Manage => 2,
-    };
-    Rect::new(MAIN_W - PAD - 124 - i * 130, TITLE_H + 160, 124, 34)
+    let i = AccSub::ALL.iter().position(|x| *x == s).unwrap_or(0) as i32;
+    Rect::new(
+        MAIN_W - PAD - SUB_W - i * SUB_STEP,
+        TITLE_H + 160,
+        SUB_W,
+        34,
+    )
 }
 
-pub const SUB_NOTE: Rect = Rect::new(PAD, TITLE_H + 160, MAIN_W - 2 * PAD - 3 * 130 - 8, 34);
+pub const SUB_NOTE: Rect = Rect::new(PAD, TITLE_H + 160, MAIN_W - 2 * PAD - 5 * SUB_STEP - 4, 34);
 /// The heroes / cards grid (scrolls).
 pub const GRID: Rect = Rect::new(
     PAD,
@@ -359,24 +440,25 @@ pub fn card_value(card: Rect) -> Rect {
 
 pub const PAGE_TAG: Rect = Rect::new(MAIN_W - PAD - 130, TITLE_H + 20, 130, 26);
 pub const PAGE_TITLE: Rect = Rect::new(
-    PAD + 260,
+    PAD + 390,
     TITLE_H + 14,
-    MAIN_W - 2 * PAD - 260 - 130 - 14,
+    MAIN_W - 2 * PAD - 390 - 130 - 14,
     38,
 );
 
 pub fn set_sub(s: SetSub) -> Rect {
     let i = match s {
         SetSub::General => 0,
-        SetSub::Debug => 1,
+        SetSub::Display => 1,
+        SetSub::Debug => 2,
     };
-    Rect::new(PAD + 128 - i * 128, TITLE_H + 18, 120, 32)
+    Rect::new(PAD + 256 - i * 128, TITLE_H + 18, 120, 32)
 }
 
 const SET_ROW_Y: i32 = TITLE_H + 66;
 const SET_ROW_H: i32 = 78;
 
-/// Setting rows: 0 server, 1 graphics, 2 window mode, 3 window size.
+/// Setting rows (general page): 0 server, 1 graphics.
 pub fn setting_row(i: usize) -> Rect {
     Rect::new(
         PAD,
@@ -402,11 +484,57 @@ pub fn segment(row: Rect, i: usize, n: usize) -> Rect {
     Rect::new(right - (i as i32 + 1) * w, row.y + (row.h - 40) / 2, w, 40)
 }
 
-pub const ABOUT: Rect = Rect::new(PAD + 190, TITLE_H + 384, MAIN_W - 2 * PAD - 190, 38);
-pub const OPEN_LOGS: Rect = Rect::new(PAD, TITLE_H + 384, 170, 38);
+// display page (game window): label at the top right, control below
+pub const DISP_MODE: Rect = Rect::new(PAD, TITLE_H + 66, MAIN_W - 2 * PAD, 96);
+pub const DISP_RES: Rect = Rect::new(PAD, TITLE_H + 170, MAIN_W - 2 * PAD, 96);
+pub const DISP_CUSTOM: Rect = Rect::new(PAD, TITLE_H + 274, MAIN_W - 2 * PAD, 64);
+pub const APPLY_SIZE: Rect = Rect::new(PAD + 16, TITLE_H + 274 + 12, 120, 40);
+pub const CUSTOM_BOX: Rect = Rect::new(PAD + 16 + 120 + 12, TITLE_H + 274 + 12, 190, 40);
+pub const REMEMBER: Rect = Rect::new(PAD, TITLE_H + 346, MAIN_W - 2 * PAD, 58);
+pub const REMEMBER_SWITCH: Rect = Rect::new(PAD + 18, TITLE_H + 346 + 15, 58, 28);
+pub const DISP_NOTE: Rect = Rect::new(PAD, TITLE_H + 412, MAIN_W - 2 * PAD, 44);
+
+pub fn disp_label(row: Rect) -> Rect {
+    Rect::new(row.x + 16, row.y + 8, row.w - 32, 26)
+}
+pub fn disp_sub(row: Rect) -> Rect {
+    Rect::new(row.x + 16, row.y + 32, row.w - 32, 20)
+}
+/// Segment `i` of `n` across a display row (segment 0 is the right-most).
+pub fn disp_segment(row: Rect, i: usize, n: usize) -> Rect {
+    let total = row.w - 32;
+    let w = total / n as i32;
+    let right = row.x + 16 + total;
+    Rect::new(right - (i as i32 + 1) * w, row.y + 54, w, 36)
+}
+/// Modes in segment order (right to left).
+pub const MODES: [WindowMode; 3] = WindowMode::ALL;
+/// The resolution row: the presets, then «دلخواه».
+pub const RES_SEGMENTS: usize = RESOLUTIONS.len() + 1;
+
+// delete dialog
+pub const DEL_DLG: Rect = Rect::new(PAD + 60, TITLE_H + 46, MAIN_W - 2 * PAD - 120, 392);
+pub const DEL_TAG: Rect = Rect::new(DEL_DLG.x + DEL_DLG.w - 22 - 132, DEL_DLG.y + 20, 132, 26);
+pub const DEL_TITLE: Rect = Rect::new(DEL_DLG.x + 22, DEL_DLG.y + 54, DEL_DLG.w - 44, 40);
+pub const DEL_TEXT: Rect = Rect::new(DEL_DLG.x + 22, DEL_DLG.y + 98, DEL_DLG.w - 44, 96);
+pub const DEL_WIPE: Rect = Rect::new(DEL_DLG.x + 22, DEL_DLG.y + 202, DEL_DLG.w - 44, 46);
+pub const DEL_WIPE_BOX: Rect =
+    Rect::new(DEL_WIPE.x + DEL_WIPE.w - 14 - 24, DEL_WIPE.y + 11, 24, 24);
+pub const DEL_NOTE: Rect = Rect::new(DEL_DLG.x + 22, DEL_DLG.y + 256, DEL_DLG.w - 44, 60);
+pub const DEL_CONFIRM: Rect = Rect::new(DEL_DLG.x + DEL_DLG.w - 22 - 170, DEL_DLG.y + 330, 170, 44);
+pub const DEL_BACKUP: Rect = Rect::new(
+    DEL_DLG.x + DEL_DLG.w - 22 - 170 - 14 - 190,
+    DEL_DLG.y + 330,
+    190,
+    44,
+);
+pub const DEL_CANCEL: Rect = Rect::new(DEL_DLG.x + 22, DEL_DLG.y + 330, 130, 44);
+
+pub const ABOUT: Rect = Rect::new(PAD + 190, TITLE_H + 228, MAIN_W - 2 * PAD - 190, 38);
+pub const OPEN_LOGS: Rect = Rect::new(PAD, TITLE_H + 228, 170, 38);
 /// "Check for updates at start" row (switch at its left end).
-pub const AUTO_UPDATE: Rect = Rect::new(PAD, TITLE_H + 430, MAIN_W - 2 * PAD, 58);
-pub const AUTO_UPDATE_SWITCH: Rect = Rect::new(PAD + 18, TITLE_H + 430 + 15, 58, 28);
+pub const AUTO_UPDATE: Rect = Rect::new(PAD, TITLE_H + 276, MAIN_W - 2 * PAD, 58);
+pub const AUTO_UPDATE_SWITCH: Rect = Rect::new(PAD + 18, TITLE_H + 276 + 15, 58, 28);
 
 // debug page
 pub const DBG_MASTER: Rect = Rect::new(PAD, TITLE_H + 66, MAIN_W - 2 * PAD, 62);
@@ -513,7 +641,6 @@ pub fn info_line(i: usize) -> Rect {
 pub const SERVERS: [ServerChoice; 3] =
     [ServerChoice::Iran, ServerChoice::Auto, ServerChoice::Global];
 pub const GRAPHICS: [GraphicsChoice; 2] = [GraphicsChoice::Auto, GraphicsChoice::Software];
-pub const WINDOWS: [WindowMode; 2] = [WindowMode::Fullscreen, WindowMode::Windowed];
 
 /// Everything clickable in a view, with its rectangle (rows scrolled out of
 /// the list are not clickable).
@@ -522,6 +649,19 @@ pub fn hits(v: &View) -> Vec<(Hit, Rect)> {
     if v.dialog {
         out.push((Hit::UpdateNow, UPD_NOW));
         out.push((Hit::UpdateLater, UPD_LATER));
+        return out;
+    }
+    if v.del {
+        out.push((Hit::DelConfirm, DEL_CONFIRM));
+        out.push((Hit::DelBackup, DEL_BACKUP));
+        out.push((Hit::DelCancel, DEL_CANCEL));
+        out.push((Hit::DelWipe, DEL_WIPE));
+        return out;
+    }
+    if let Some(y) = v.menu {
+        for (i, m) in MenuItem::ALL.iter().enumerate() {
+            out.push((Hit::Menu(*m), menu_item(y, i)));
+        }
         return out;
     }
     out.extend([(Hit::Play, PLAY), (Hit::NewProfile, NEW_PROFILE)]);
@@ -536,7 +676,14 @@ pub fn hits(v: &View) -> Vec<(Hit, Rect)> {
         // clip to the list
         let top = r.y.max(LIST.y);
         let bottom = r.bottom().min(LIST.bottom());
-        out.push((Hit::Profile(i), Rect::new(r.x, top, r.w, bottom - top)));
+        let t = row_trash(r);
+        if t.y >= LIST.y && t.bottom() <= LIST.bottom() {
+            out.push((Hit::RowDelete(i), t));
+        }
+        out.push((
+            Hit::Profile(i),
+            Rect::new(r.x + ROW_TRASH_W, top, r.w - ROW_TRASH_W, bottom - top),
+        ));
     }
     match v.tab {
         Tab::Home => {}
@@ -570,17 +717,22 @@ pub fn hits(v: &View) -> Vec<(Hit, Rect)> {
                             segment(setting_row(1), i, GRAPHICS.len()),
                         ));
                     }
-                    for (i, w) in WINDOWS.iter().enumerate() {
-                        out.push((Hit::Window(*w), segment(setting_row(2), i, WINDOWS.len())));
-                    }
-                    for (i, s) in WINDOW_SCALES.iter().enumerate() {
-                        out.push((
-                            Hit::Scale(*s),
-                            segment(setting_row(3), i, WINDOW_SCALES.len()),
-                        ));
-                    }
                     out.push((Hit::OpenLogs, OPEN_LOGS));
                     out.push((Hit::AutoUpdate, AUTO_UPDATE));
+                }
+                SetSub::Display => {
+                    for (i, m) in MODES.iter().enumerate() {
+                        out.push((Hit::Mode(*m), disp_segment(DISP_MODE, i, MODES.len())));
+                    }
+                    for i in 0..RESOLUTIONS.len() {
+                        out.push((Hit::Res(i), disp_segment(DISP_RES, i, RES_SEGMENTS)));
+                    }
+                    out.push((
+                        Hit::ResCustom,
+                        disp_segment(DISP_RES, RESOLUTIONS.len(), RES_SEGMENTS),
+                    ));
+                    out.push((Hit::ApplySize, APPLY_SIZE));
+                    out.push((Hit::Remember, REMEMBER));
                 }
                 SetSub::Debug => {
                     out.push((Hit::DebugMaster, DBG_MASTER));
@@ -626,7 +778,14 @@ mod tests {
             for acc in AccSub::ALL {
                 for set in SetSub::ALL {
                     for (profiles, scroll) in [(1, 0), (40, 0), (40, max_scroll(40))] {
-                        for dialog in [false, true] {
+                        for (dialog, del, menu) in [
+                            (false, false, None),
+                            (true, false, None),
+                            (false, true, None),
+                            (false, false, Some(0)),
+                            (false, false, Some(400)),
+                            (false, false, Some(900)),
+                        ] {
                             v.push(View {
                                 tab,
                                 acc,
@@ -634,6 +793,8 @@ mod tests {
                                 profiles,
                                 scroll,
                                 dialog,
+                                del,
+                                menu,
                             });
                         }
                     }
@@ -673,6 +834,12 @@ mod tests {
             UPD_DLG,
             UPD_NOW,
             upd_note_line(UPD_NOTE_LINES - 1),
+            DISP_NOTE,
+            REMEMBER,
+            DEL_DLG,
+            DEL_CANCEL,
+            menu(0),
+            menu(9999),
         ] {
             assert!(r.bottom() <= BOTTOM_Y, "{r:?} runs into the bottom bar");
             assert!(
@@ -689,6 +856,30 @@ mod tests {
         assert!(UPD_STATUS.bottom() <= UPD_NOW.y);
         assert!(ABOUT.bottom() <= AUTO_UPDATE.y && OPEN_LOGS.bottom() <= AUTO_UPDATE.y);
         assert!(CHECK_UPDATE.bottom() <= info_line(0).y);
+        // the delete dialog: everything inside, in order
+        for r in [
+            DEL_TAG,
+            DEL_TITLE,
+            DEL_TEXT,
+            DEL_WIPE,
+            DEL_NOTE,
+            DEL_CONFIRM,
+            DEL_BACKUP,
+        ] {
+            assert!(
+                r.x >= DEL_DLG.x && r.right() <= DEL_DLG.right() && r.bottom() <= DEL_DLG.bottom(),
+                "{r:?}"
+            );
+        }
+        assert!(DEL_TEXT.bottom() <= DEL_WIPE.y && DEL_NOTE.bottom() <= DEL_CONFIRM.y);
+        assert!(DEL_CANCEL.right() < DEL_BACKUP.x && DEL_BACKUP.right() < DEL_CONFIRM.x);
+        // display page rows do not overlap and the custom box sits in its row
+        assert!(DISP_MODE.bottom() < DISP_RES.y && DISP_RES.bottom() < DISP_CUSTOM.y);
+        assert!(DISP_CUSTOM.bottom() < REMEMBER.y && REMEMBER.bottom() <= DISP_NOTE.y);
+        assert!(CUSTOM_BOX.bottom() <= DISP_CUSTOM.bottom() && APPLY_SIZE.right() < CUSTOM_BOX.x);
+        // sub tabs leave room for the note
+        assert!(SUB_NOTE.w >= 100 && SUB_NOTE.right() < acc_sub(AccSub::Manage).x);
+        assert!(set_sub(SetSub::General).right() < PAGE_TITLE.x);
     }
 
     #[test]
@@ -715,6 +906,8 @@ mod tests {
             profiles: n,
             scroll: 0,
             dialog: false,
+            del: false,
+            menu: None,
         };
         // the last row is not clickable before scrolling there
         let last = profile_row(n - 1, 0);
@@ -725,7 +918,7 @@ mod tests {
         let last = profile_row(n - 1, s);
         assert!(last.bottom() <= LIST.bottom());
         assert_eq!(
-            hit_test(last.x + 4, last.y + 4, &v2),
+            hit_test(last.right() - 4, last.y + 4, &v2),
             Some(Hit::Profile(n - 1))
         );
         let thumb = scroll_thumb(n, s).unwrap();
@@ -742,6 +935,8 @@ mod tests {
             profiles: 1,
             scroll: 0,
             dialog: false,
+            del: false,
+            menu: None,
         };
         assert_eq!(hit_test(PLAY.x + 1, PLAY.y + 1, &v), Some(Hit::Play));
         let s = segment(setting_row(0), 2, 3);
@@ -768,6 +963,34 @@ mod tests {
             Some(Hit::UpdateNow)
         );
         assert_eq!(Tab::Info.next(), Tab::Home);
+        // delete dialog / context menu take every click
+        let del = View { del: true, ..v };
+        assert_eq!(hit_test(PLAY.x + 1, PLAY.y + 1, &del), None);
+        assert_eq!(
+            hit_test(DEL_CONFIRM.x + 3, DEL_CONFIRM.y + 3, &del),
+            Some(Hit::DelConfirm)
+        );
+        let m = View {
+            menu: Some(200),
+            ..v
+        };
+        let it = menu_item(200, 2);
+        assert_eq!(
+            hit_test(it.x + 3, it.y + 3, &m),
+            Some(Hit::Menu(MenuItem::Delete))
+        );
+        assert_eq!(hit_test(PLAY.x + 1, PLAY.y + 1, &m), None);
+        // the trash icon of a row
+        let r = profile_row(0, 0);
+        let t = row_trash(r);
+        assert_eq!(hit_test(t.x + 2, t.y + 2, &v), Some(Hit::RowDelete(0)));
+        assert_eq!(hit_test(r.right() - 3, r.y + 3, &v), Some(Hit::Profile(0)));
+        let disp = View {
+            set: SetSub::Display,
+            ..v
+        };
+        let c = disp_segment(DISP_RES, 1, RES_SEGMENTS);
+        assert_eq!(hit_test(c.x + 3, c.y + 3, &disp), Some(Hit::Res(1)));
     }
 
     #[test]

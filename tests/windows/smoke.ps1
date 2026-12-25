@@ -32,7 +32,7 @@
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Out,
-  [string] $Version = "0.2.2",
+  [string] $Version = "0.2.3",
   [string] $UpdateSetup = ""
 )
 $ErrorActionPreference = "Continue"
@@ -68,6 +68,13 @@ public static class W {
   }
   public static IntPtr Icon(IntPtr h) {
     IntPtr r; SendMessageTimeout(h, 0x007F, (IntPtr)1, IntPtr.Zero, 2, 2000, out r); return r;
+  }
+  public static void RClick(int x, int y) {
+    SetCursorPos(x, y);
+    System.Threading.Thread.Sleep(80);
+    mouse_event(0x0008, 0, 0, 0, UIntPtr.Zero);
+    System.Threading.Thread.Sleep(120);
+    mouse_event(0x0010, 0, 0, 0, UIntPtr.Zero);
   }
   public static void Click(int x, int y) {
     SetCursorPos(x, y);
@@ -131,6 +138,27 @@ function Wait-Until($seconds, [scriptblock] $cond) {
 function Rect-Text($h) {
   $r = New-Object W+RECT; [void][W]::GetWindowRect($h, [ref]$r)
   return "{0},{1} {2}x{3}" -f $r.L, $r.T, ($r.R - $r.L), ($r.B - $r.T)
+}
+function Client-Text($h) {
+  $c = New-Object W+RECT; [void][W]::GetClientRect($h, [ref]$c)
+  return "{0}x{1}" -f ($c.R - $c.L), ($c.B - $c.T)
+}
+# a click / right click at logical launcher coordinates (layout.rs, 1000 x 640)
+function Launcher-Point($p, $x, $y) {
+  $h = Main-Window $p.Id
+  $r = New-Object W+RECT; [void][W]::GetWindowRect($h, [ref]$r)
+  $s = ($r.R - $r.L) / 1000.0
+  return @([int]($r.L + $x * $s), [int]($r.T + $y * $s))
+}
+function LClick($p, $x, $y, $what) {
+  Front $p; $pt = Launcher-Point $p $x $y; [W]::Click($pt[0], $pt[1]); Note "click $what ($x,$y)"; Start-Sleep -Milliseconds 700
+}
+function RClick($p, $x, $y, $what) {
+  Front $p; $pt = Launcher-Point $p $x $y; [W]::RClick($pt[0], $pt[1]); Note "right click $what ($x,$y)"; Start-Sleep -Milliseconds 700
+}
+function Window-Txt() { return (Get-Content (Join-Path $env:APPDATA "Fruitcraft\window.txt") -Raw -ErrorAction SilentlyContinue) }
+function Log-Has($text) {
+  return ($null -ne (Get-Content "$installDir\fruitcraft.log" -Encoding utf8 -ErrorAction SilentlyContinue | Select-String -SimpleMatch $text | Select-Object -Last 1))
 }
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FruitcraftPC"
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -269,7 +297,9 @@ if ($launcher) {
   Keys $launcher "^{TAB}"
   Shot "launcher-3-settings"
   Keys $launcher "2"
-  Shot "launcher-4-debug-settings"
+  Shot "launcher-4-display-settings"
+  Keys $launcher "3"
+  Shot "launcher-4b-debug-settings"
   Keys $launcher "1"
   Keys $launcher "^{TAB}"
   Shot "launcher-5-info"
@@ -295,7 +325,7 @@ function Close-Game($eng, $tag) {
   }
   Note "[$tag] game closed (exit $($eng.ExitCode))"
 }
-function Play-Until-ChooseDeck($tag, $profileId) {
+function Play-Until-ChooseDeck($tag, $profileId, $mode) {
   $log = Join-Path $installDir "fruitcraft-engine.log"
   $before = $(if (Test-Path $log) { (Get-Content $log -Encoding utf8).Count } else { 0 })
   Keys $launcher "{ENTER}"
@@ -307,8 +337,20 @@ function Play-Until-ChooseDeck($tag, $profileId) {
   $gh = Main-Window $eng.Id
   $style = [W]::GetWindowLong($gh, -16)
   Note "[$tag] game window '$([W]::Text($gh))' $(Rect-Text $gh) style 0x$('{0:X8}' -f $style)"
-  Check (($style -band 0x00C00000) -eq 0) "[$tag] game window has no title bar (WS_CAPTION off)"
-  Check (($style -band 0x00040000) -eq 0) "[$tag] game window has no sizing frame"
+  $client = Client-Text $gh
+  Note "[$tag] client area $client (mode $mode)"
+  if ($mode -eq "windowed") {
+    Check (($style -band 0x00C00000) -eq 0x00C00000) "[$tag] windowed: the game window has a title bar (WS_CAPTION)"
+    Check (($style -band 0x00040000) -ne 0) "[$tag] windowed: the game window has a sizing frame"
+    Check ($client -eq "1280x720") "[$tag] windowed: client area exactly 1280x720 (got $client)"
+  } elseif ($mode -eq "borderless") {
+    Check (($style -band 0x00C00000) -eq 0) "[$tag] borderless: no title bar (WS_CAPTION off)"
+    Check (($style -band 0x00040000) -eq 0) "[$tag] borderless: no sizing frame"
+    Check ($client -eq "1280x720") "[$tag] borderless: client area exactly 1280x720 (got $client)"
+  } else {
+    Check (($style -band 0x00C00000) -eq 0) "[$tag] full screen: no title bar (WS_CAPTION off)"
+    Check ((Rect-Text $gh) -eq ("0,0 {0}x{1}" -f $screen.Width, $screen.Height)) "[$tag] full screen: covers the screen ($(Rect-Text $gh))"
+  }
   Check ([W]::Icon($gh) -ne [IntPtr]::Zero) "[$tag] game window carries an icon (WM_GETICON)"
   Check ([W]::Text($gh) -eq "Fruitcraft") "[$tag] game window title"
   Shot "$tag-1-start"
@@ -344,18 +386,30 @@ function Play-Until-ChooseDeck($tag, $profileId) {
 }
 
 $eng = $null
-if ($launcher) { $eng = Play-Until-ChooseDeck "game" 1 }
+if ($launcher) { $eng = Play-Until-ChooseDeck "game" 1 "windowed" }
 if ($eng -and -not $eng.HasExited) {
   $gh = Main-Window $eng.Id
-  $full = Rect-Text $gh
+  $win = Rect-Text $gh
   [void][W]::SetForegroundWindow($gh); Start-Sleep -Milliseconds 300
   $ws.SendKeys("{F11}")
   Start-Sleep 4
-  $win = Rect-Text $gh
-  Note "F11: $full -> $win"
-  Check ($full -ne $win) "F11 switches between full screen and the large window"
-  Shot "game-3-windowed-f11"
+  $full = Rect-Text $gh
+  $fstyle = [W]::GetWindowLong($gh, -16)
+  Note "F11: $win -> $full style 0x$('{0:X8}' -f $fstyle)"
+  Check ($full -eq ("0,0 {0}x{1}" -f $screen.Width, $screen.Height) -and ($fstyle -band 0x00C00000) -eq 0) "F11: windowed -> full screen without title bar ($full)"
+  Shot "game-3-fullscreen-f11"
+  [void][W]::SetForegroundWindow($gh); Start-Sleep -Milliseconds 300
+  $ws.SendKeys("{F11}")
+  Start-Sleep 4
+  $back = Rect-Text $gh
+  $bclient = Client-Text $gh
+  Note "F11 again: $full -> $back (client $bclient)"
+  Check ($back -eq $win -and $bclient -eq "1280x720") "F11 again: back to the 1280x720 window at the same place ($back)"
+  Shot "game-4-windowed-back"
   Close-Game $eng "game"
+  $wt = Window-Txt
+  Note "window.txt after the windowed session: $wt"
+  Check ($wt -match "^windowed 1280x720 remember=1 rect=-?\d+,-?\d+,1280,720") "remember: the window's place and client size were saved (window.txt)"
 }
 
 # ------------------------------------------------------------------ 5. accounts
@@ -399,15 +453,48 @@ if ($launcher -and -not $launcher.HasExited) {
   Keys $launcher "2"
   Shot "launcher-7-account-cards"
   Keys $launcher "3"
+  Shot "launcher-7b-account-buildings"
+  Keys $launcher "4"
+  Shot "launcher-7c-account-achievements"
+  Keys $launcher "5"
   Shot "launcher-8-account-manage"
+  if ($j) {
+    $nb = @($j.buildings).Count; $na = @($j.achievement_list).Count
+    $nu = @($j.achievement_list | Where-Object { $_.unlocked }).Count
+    Note ("profile 1 snapshot: buildings={0} [{1}] achievement_list={2} (unlocked {3}) power={4} league_id={5} won={6} lost={7}" -f $nb, ((@($j.buildings) | ForEach-Object { "$($_.key)=$($_.level)" }) -join ","), $na, $nu, $j.player.power, $j.player.league_id, $j.player.won_battles, $j.player.lost_battles)
+    Check ($nb -ge 2) "profile 1: buildings captured from the game (gold mine, bank, ...): $nb"
+    Check ($na -ge 10) "profile 1: the game's full achievement list captured: $na"
+    $imgOk = @($j.achievement_list | Where-Object { $_.image -and (Test-Path (Join-Path "$installDir\data" (("$($_.image)" -replace "/", "\")))) -or (Test-Path (Join-Path "$installDir\data" (("$($_.image)" -replace "/", "\") -replace "\.png$", "@2x.png"))) }).Count
+    Check ($imgOk -ge [Math]::Min(10, $na)) "profile 1: achievement images are the game's own assets ($imgOk of $na found)"
+    $gname = "$($j.player.name)"
+    if ($gname -and $gname -ne "name not set") {
+      Check (Log-Has "sidebar: profile 1 shown by in-game name") "sidebar shows profile 1 by its in-game name"
+    } else {
+      Note "profile 1 has no in-game name yet (sidebar keeps its default label)"
+    }
+  }
   Keys $launcher "1"
   Keys $launcher "^n"
   Shot "launcher-9-new-profile"
   Keys $launcher "{ENTER}"   # saves the name (focus is in the name box)
+  # display settings: custom size, then the 1280x720 preset, borderless
+  Keys $launcher "^{TAB}"    # account -> settings
+  Keys $launcher "2"
+  LClick $launcher 103 294 "size: custom"
+  $ws.SendKeys("^a"); Start-Sleep -Milliseconds 200
+  $ws.SendKeys("1440x810{ENTER}"); Start-Sleep 1
+  $wt = Window-Txt
+  Check ($wt -match "^windowed 1440x810 remember=1") "display: a custom size typed in the box is saved ($wt)"
+  Shot "launcher-9b-display-custom"
+  LClick $launcher 543 294 "size: 1280x720"
+  LClick $launcher 376 190 "mode: borderless"
+  $wt = Window-Txt
+  Check ($wt -match "^borderless 1280x720 remember=1") "display: borderless + 1280x720 saved ($wt)"
+  Shot "launcher-9c-display-borderless"
+  Keys $launcher "1"
   Keys $launcher "^{TAB}"
   Keys $launcher "^{TAB}"
-  Keys $launcher "^{TAB}"
-  $eng2 = Play-Until-ChooseDeck "game-profile2" 2
+  $eng2 = Play-Until-ChooseDeck "game-profile2" 2 "borderless"
   Close-Game $eng2 "game-profile2"
   $info2 = Get-Content "$settingsDir\profiles\p2\game.txt" -ErrorAction SilentlyContinue
   Note "profile 2 game.txt: $($info2 -join ' | ')"
@@ -432,12 +519,16 @@ if ($launcher -and -not $launcher.HasExited) {
   $cfg = $cfg -replace "(?m)^enabled = 0", "enabled = 1" -replace "(?m)^network_bodies = 0", "network_bodies = 1"
   [IO.File]::WriteAllText("$installDir\debug.config", $cfg, (New-Object System.Text.UTF8Encoding $false))
   Keys $launcher "^{TAB}"   # account -> settings
-  Keys $launcher "2"
+  Keys $launcher "3"
   Shot "launcher-12-debug-settings-on"
+  Keys $launcher "2"
+  LClick $launcher 155 190 "mode: full screen"
+  $wt = Window-Txt
+  Check ($wt -match "^fullscreen ") "display: full screen saved ($wt)"
   Keys $launcher "1"
   Keys $launcher "^{TAB}"
   Keys $launcher "^{TAB}"
-  $eng3 = Play-Until-ChooseDeck "game-debug" 10
+  $eng3 = Play-Until-ChooseDeck "game-debug" 10 "fullscreen"
   $ch = Console-Window $launcher.Id
   Note "debug console window: $ch $(if ($ch -ne [IntPtr]::Zero) { Rect-Text $ch })"
   Check ($ch -ne [IntPtr]::Zero) "debug mode on: the debug console opened with the game"
@@ -451,6 +542,51 @@ if ($launcher -and -not $launcher.HasExited) {
   Front $launcher
   Keys $launcher "^{TAB}"
   Shot "launcher-13-account-after-debug-run"
+
+  # ---------------------------------------------------------------- 5b'. deleting profiles
+  $pdir = "$settingsDir\profiles"
+  function Live-Profiles() { return @(Get-ChildItem $pdir -Directory | Where-Object { Test-Path "$($_.FullName)\profile.txt" }) }
+  Keys $launcher "{DOWN}"    # wraps to profile 1: the list scrolls to the top
+  # trash icon of row 3 (profile 3) -> dialog -> cancel
+  LClick $launcher 785 244 "trash icon of profile 3"
+  Check (Log-Has "delete dialog: profile 3") "trash icon opens the delete dialog"
+  Shot "launcher-15-delete-dialog"
+  LClick $launcher 175 450 "delete dialog: cancel"
+  Check (Test-Path "$pdir\p3\profile.txt") "cancel keeps the profile"
+  # right click -> context menu -> delete -> Enter
+  RClick $launcher 880 244 "profile 3 row"
+  Check (Log-Has "context menu: profile 3") "right click opens the profile's context menu"
+  Shot "launcher-16-context-menu"
+  LClick $launcher 647 326 "menu: delete"
+  Shot "launcher-16b-delete-from-menu"
+  Keys $launcher "{ENTER}"
+  Check ((-not (Test-Path "$pdir\p3\profile.txt")) -and (Test-Path "$pdir\p3\profile.deleted.txt")) "context menu delete: profile 3 removed from the launcher"
+  # Delete key on profile 2 with its save wiped
+  Keys $launcher "{DOWN}"
+  Keys $launcher "{DELETE}"
+  Check (Log-Has "delete dialog: profile 2") "Delete key opens the dialog for the selected profile"
+  LClick $launcher 376 323 "delete dialog: wipe save"
+  Shot "launcher-17-delete-wipe"
+  Keys $launcher "{ENTER}"
+  $folder2 = ($info2 | Where-Object { $_ -like "folder=*" }) -replace "^folder=", ""
+  Note "profile 2 save folder: $folder2 (exists: $(if ($folder2) { Test-Path $folder2 }))"
+  Check ((-not (Test-Path "$pdir\p2\profile.txt")) -and $folder2 -and -not (Test-Path $folder2)) "delete with «حذف اطلاعات ذخیره‌شده»: profile 2 and only its own save folder removed"
+  if ($folder1) { Check (Test-Path "$folder1\settings.txt") "profile 1's save untouched by the wipe of profile 2" }
+  # delete every profile: the last one is replaced by a fresh «پروفایل ۱»
+  for ($k = 0; $k -lt 12 -and (Live-Profiles).Count -gt 1; $k++) {
+    Keys $launcher "{DELETE}"
+    Keys $launcher "{ENTER}"
+  }
+  Keys $launcher "{DELETE}"
+  Shot "launcher-18-delete-last"
+  Keys $launcher "{ENTER}"
+  $live = Live-Profiles
+  $freshName = $(if ($live.Count -eq 1) { [IO.File]::ReadAllText("$($live[0].FullName)\profile.txt", [Text.Encoding]::UTF8).Trim() } else { "" })
+  Note "after deleting every profile: $($live.Count) live ($(($live | ForEach-Object Name) -join ',')) name '$freshName'"
+  Check ($live.Count -eq 1 -and $freshName -eq "پروفایل ۱" -and (Log-Has "fresh profile")) "deleting the last profile creates a fresh «پروفایل ۱»"
+  if ($folder1) { Check (Test-Path "$folder1\settings.txt") "deleting profile 1 without the wipe keeps its game save" }
+  Front $launcher
+  Shot "launcher-19-fresh-profile"
   Stop-Process -Id $launcher.Id -Force -ErrorAction SilentlyContinue
   $cw = Get-Process Fruitcraft -ErrorAction SilentlyContinue
   if ($cw) { $cw | Stop-Process -Force }

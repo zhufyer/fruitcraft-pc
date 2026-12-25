@@ -19,6 +19,15 @@ pub struct Item {
     pub rarity: Option<i64>,
     pub active: bool,
     pub items: Option<i64>,
+    /// Buildings: level / max level; "gold" | "bank" | "mainhall" | ... key;
+    /// a tribe building.
+    pub level: Option<i64>,
+    pub max_level: Option<i64>,
+    pub key: Option<String>,
+    pub tribe: bool,
+    /// Achievements: not unlocked yet.
+    pub locked: bool,
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,6 +48,16 @@ pub struct Snapshot {
     pub cards_total: i64,
     pub cards: Vec<Item>,
     pub heroes: Vec<Item>,
+    /// The player's and the tribe's buildings.
+    pub buildings: Vec<Item>,
+    /// Every achievement of the game, `locked` = not unlocked yet.
+    pub achievement_list: Vec<Item>,
+    pub power: Option<i64>,
+    pub league_rank: Option<i64>,
+    pub league_id: Option<i64>,
+    pub won: Option<i64>,
+    pub lost: Option<i64>,
+    pub tribe_rank: Option<i64>,
     /// The avatar the player picked in the game (`player/load` `avatar_id`,
     /// `mainPlayer.avatar` = `Data.Avatars.getAvatarByID(avatar_id)`).
     pub avatar_id: Option<i64>,
@@ -75,6 +94,41 @@ impl Snapshot {
     }
 }
 
+fn icon_path(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .str()
+        .map(normalize_asset)
+        .filter(|s| safe_relative(s))
+}
+
+fn building(v: &Value) -> Option<Item> {
+    let key = v.get("key").text()?;
+    Some(Item {
+        base_id: 0,
+        name: v.get("name").text(),
+        icon: icon_path(v, "image"),
+        count: 1,
+        level: v.get("level").int(),
+        max_level: v.get("max_level").int(),
+        tribe: v.get("owner").str() == Some("tribe"),
+        items: v.get("cards").int(),
+        key: Some(key),
+        ..Item::default()
+    })
+}
+
+fn achievement(v: &Value) -> Option<Item> {
+    Some(Item {
+        base_id: v.get("id").int()?,
+        name: v.get("name").text(),
+        icon: icon_path(v, "image"),
+        count: 1,
+        locked: !v.get("unlocked").bool().unwrap_or(false),
+        description: v.get("description").text(),
+        ..Item::default()
+    })
+}
+
 fn item(v: &Value) -> Option<Item> {
     Some(Item {
         base_id: v.get("base_id").int()?,
@@ -89,6 +143,7 @@ fn item(v: &Value) -> Option<Item> {
         rarity: v.get("rarity").int(),
         active: v.get("active").bool().unwrap_or(false),
         items: v.get("items").int(),
+        ..Item::default()
     })
 }
 
@@ -148,6 +203,24 @@ pub fn parse(text: &str) -> Result<Snapshot, String> {
         cards_total: v.get("cards_total").int().unwrap_or(0),
         cards: v.get("cards").arr().iter().filter_map(item).collect(),
         heroes: v.get("heroes").arr().iter().filter_map(item).collect(),
+        buildings: v
+            .get("buildings")
+            .arr()
+            .iter()
+            .filter_map(building)
+            .collect(),
+        achievement_list: v
+            .get("achievement_list")
+            .arr()
+            .iter()
+            .filter_map(achievement)
+            .collect(),
+        power: p.get("power").int(),
+        league_rank: p.get("league_rank").int(),
+        league_id: p.get("league_id").int(),
+        won: p.get("won_battles").int(),
+        lost: p.get("lost_battles").int(),
+        tribe_rank: p.get("tribe_rank").int(),
     })
 }
 
@@ -218,6 +291,29 @@ mod tests {
             Some("Assets-SD/Avatars/Avatar3.png")
         );
         assert_eq!(avatar_asset(-4), None);
+    }
+
+    #[test]
+    fn buildings_achievements_resources() {
+        let s = parse(
+            r#"{"player":{"power":420,"won_battles":3,"lost_battles":1,"league_id":2},
+              "buildings":[{"key":"gold","owner":"player","level":3,"max_level":10,"cards":1,"image":"Assets-SD/Buildings/FC-mine.png"},
+                           {"key":"mainhall","owner":"tribe","level":2,"image":"../x.png"},{"level":1}],
+              "achievement_list":[{"id":1,"name":"سرباز","image":"Assets-SD/Achievements/Battle Achievement 1.png","unlocked":true},
+                                  {"id":2,"name":"B","unlocked":false},{"name":"no id"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.buildings.len(), 2, "a building without a key is dropped");
+        assert_eq!(s.buildings[0].level, Some(3));
+        assert_eq!(s.buildings[0].items, Some(1));
+        assert!(!s.buildings[0].tribe && s.buildings[1].tribe);
+        assert_eq!(s.buildings[1].icon, None);
+        assert_eq!(s.achievement_list.len(), 2);
+        assert!(!s.achievement_list[0].locked && s.achievement_list[1].locked);
+        assert_eq!(
+            (s.power, s.won, s.lost, s.league_id),
+            (Some(420), Some(3), Some(1), Some(2))
+        );
     }
 
     #[test]
