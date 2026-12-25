@@ -790,9 +790,11 @@ SERVER SIDE IS READ-ONLY
   سمت سرور فقط‌خواندنی است: هیچ درخواست جعلی، خرید یا جایزه فرستاده نمی‌شود.
 
 KEYS
-  Enter        run          Shift+Enter   new line
-  Up / Down    history      Tab           complete names (mainPlayer.go…)
-  Esc          close the completion list
+  Enter          run
+  Shift+Enter    new line
+  Up / Down      history
+  Tab            complete names (mainPlayer.go…)
+  Esc            close the completion list
 
 INPUT
   An expression shows its value:      mainPlayer.gold
@@ -812,8 +814,10 @@ LAUNCHER WORDS
 
 USEFUL NAMES
   mainPlayer          the parsed player (cards, heroSet, achievements, …)
-  Data.BaseCards      card catalog       Data.BaseFruits   fruits
-  Data.BaseAchievements                  composer          scenes
+  Data.BaseCards      card catalog
+  Data.BaseFruits     fruits
+  Data.BaseAchievements  achievements
+  composer            scenes
 ";
 
 /// Re-flows `text` so no line is wider than `cols` characters (the console
@@ -824,67 +828,89 @@ pub fn wrap_to(text: &str, cols: usize) -> String {
     let cols = cols.max(20);
     let mut out = String::new();
     for line in text.split('\n') {
-        let line = line.trim_end_matches('\r');
-        let chars: Vec<char> = line.chars().collect();
-        if chars.len() <= cols {
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-        let indent = chars.iter().take_while(|c| **c == ' ').count();
-        // an aligned description: the first run of 2+ spaces after the indent
-        let mut hang = indent + 2;
-        let mut i = indent;
-        while i + 1 < chars.len() {
-            if chars[i] == ' ' && chars[i + 1] == ' ' && i > indent {
-                let mut j = i;
-                while j < chars.len() && chars[j] == ' ' {
-                    j += 1;
-                }
-                if j < chars.len() {
-                    hang = j;
-                }
-                break;
-            }
-            i += 1;
-        }
-        if hang > cols / 2 {
-            hang = (indent + 2).min(cols / 2);
-        }
-        let mut rest: &[char] = &chars;
-        let mut first = true;
-        while !rest.is_empty() {
-            let lead = if first { 0 } else { hang };
-            let room = cols - lead;
-            let (piece, next): (&[char], &[char]) = if rest.len() <= room {
-                (rest, &[])
-            } else {
-                // last space that fits (not inside the leading indent)
-                let floor = if first { indent + 1 } else { 1 };
-                match (floor..=room).rev().find(|&k| rest[k] == ' ') {
-                    Some(k) => {
-                        let mut end = k;
-                        while end > 0 && rest[end - 1] == ' ' {
-                            end -= 1;
-                        }
-                        let mut start = k;
-                        while start < rest.len() && rest[start] == ' ' {
-                            start += 1;
-                        }
-                        (&rest[..end], &rest[start..])
-                    }
-                    None => (&rest[..room], &rest[room..]),
-                }
-            };
-            out.extend(std::iter::repeat(' ').take(lead));
-            out.extend(piece.iter());
-            out.push('\n');
-            rest = next;
-            first = false;
-        }
+        wrap_line(line.trim_end_matches('\r'), cols, &mut out);
     }
     out.pop();
     out
+}
+
+fn wrap_line(line: &str, cols: usize, out: &mut String) {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() <= cols {
+        out.push_str(line);
+        out.push('\n');
+        return;
+    }
+    let indent = chars.iter().take_while(|c| **c == ' ').count();
+    // an aligned description: the first run of 2+ spaces after the indent
+    let mut hang = indent + 2;
+    let mut gap = None;
+    let mut i = indent;
+    while i + 1 < chars.len() {
+        if chars[i] == ' ' && chars[i + 1] == ' ' && i > indent {
+            let mut j = i;
+            while j < chars.len() && chars[j] == ' ' {
+                j += 1;
+            }
+            if j < chars.len() {
+                hang = j;
+                gap = Some(i);
+            }
+            break;
+        }
+        i += 1;
+    }
+    let longest = chars[hang.min(chars.len())..]
+        .split(|c| *c == ' ')
+        .map(|w| w.len())
+        .max()
+        .unwrap_or(0);
+    if hang > cols * 2 / 3 || hang + longest > cols {
+        // the description column is too far right for this width: the
+        // name keeps its own line and the description goes below it
+        if let Some(g) = gap.filter(|&g| g <= cols) {
+            out.extend(chars[..g].iter());
+            out.push('\n');
+            let below: String = std::iter::repeat(' ')
+                .take(indent + 2)
+                .chain(chars[hang..].iter().copied())
+                .collect();
+            wrap_line(&below, cols, out);
+            return;
+        }
+        hang = (indent + 2).min(cols / 2);
+    }
+    let mut rest: &[char] = &chars;
+    let mut first = true;
+    while !rest.is_empty() {
+        let lead = if first { 0 } else { hang };
+        let room = cols - lead;
+        let (piece, next): (&[char], &[char]) = if rest.len() <= room {
+            (rest, &[])
+        } else {
+            // last space that fits (not inside the leading indent)
+            let floor = if first { indent + 1 } else { 1 };
+            match (floor..=room).rev().find(|&k| rest[k] == ' ') {
+                Some(k) => {
+                    let mut end = k;
+                    while end > 0 && rest[end - 1] == ' ' {
+                        end -= 1;
+                    }
+                    let mut start = k;
+                    while start < rest.len() && rest[start] == ' ' {
+                        start += 1;
+                    }
+                    (&rest[..end], &rest[start..])
+                }
+                None => (&rest[..room], &rest[room..]),
+            }
+        };
+        out.extend(std::iter::repeat(' ').take(lead));
+        out.extend(piece.iter());
+        out.push('\n');
+        rest = next;
+        first = false;
+    }
 }
 
 /// The workbench's three columns: left (console) : center (game) : right
@@ -1170,6 +1196,15 @@ mod tests {
         assert!(
             lines[1].starts_with(&format!("{}table", " ".repeat(22))),
             "{w}"
+        );
+        // a description too far right moves below its name
+        let w = wrap_to(
+            "  Statements run as they are:         for k in pairs(Data) do print(k) end",
+            42,
+        );
+        assert_eq!(
+            w,
+            "  Statements run as they are:\n    for k in pairs(Data) do print(k) end"
         );
         // a plain paragraph line keeps its indent + 2
         let w = wrap_to(
