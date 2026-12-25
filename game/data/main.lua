@@ -655,9 +655,69 @@ local function write_snapshot(reason)
 
   local unlocked, total = 0, 0
   local ach = field(p, "achievements")
-  if type(ach) == "table" then for _ in pairs(ach) do unlocked = unlocked + 1 end end
+  local got = {}
+  if type(ach) == "table" then
+    for k, v in pairs(ach) do
+      unlocked = unlocked + 1
+      local id = type(v) == "table" and tonumber(field(v, "id", "achievement_id", "achievementId")) or nil
+      if not id and (v == true or type(v) == "table") then id = tonumber(k) end
+      if not id then id = tonumber(v) end
+      if id then got[id] = true end
+    end
+  end
+  -- every achievement of the game (Data.BaseAchievements: id, localized name /
+  -- description, image "Achievements/X.png", recieved) with the player's state
+  local achievement_list = {}
   local all = package.loaded["Data.BaseAchievements"]
-  if type(all) == "table" then for _, a in pairs(all) do if type(a) == "table" then total = total + 1 end end end
+  if type(all) == "table" then
+    for _, a in pairs(all) do
+      if type(a) == "table" then
+        total = total + 1
+        local id = tonumber(field(a, "id"))
+        local image = plain(field(a, "image"))
+        achievement_list[#achievement_list + 1] = {
+          id = id, name = plain(field(a, "name")), description = plain(field(a, "description")),
+          image = type(image) == "string" and ("Assets-SD/" .. image:gsub("^Assets[^/]*/", "")) or nil,
+          set = tonumber(field(a, "baseAchievementsSet")), limit = tonumber(field(a, "limit")),
+          unlocked = (id and got[id]) or field(a, "recieved") == true or false,
+        }
+      end
+    end
+    table.sort(achievement_list, function(a, b) return (a.id or 0) < (b.id or 0) end)
+  end
+
+  -- buildings (Models.Building: name, level, maxLevel, buildingType, image,
+  -- assignedCards): the player's gold mine and bank (mainPlayer.goldBuilding /
+  -- bankBuilding from player/load gold_building_level / bank_building_level)
+  -- and the tribe's buildings (Models.Tribe: mainhall / defensive / offensive /
+  -- cooldown) when the player is in a tribe
+  local BUILDING_ART = {
+    gold = "Buildings/FC-mine.png", bank = "Buildings/FC-bank.png",
+    mainhall = "Buildings/FC-tribe.png", defense = "Buildings/FC-Defence.png",
+    offense = "Buildings/FC-Attack.png", cooldown = "Buildings/FC-cooldown.png",
+  }
+  local buildings = {}
+  local function add_building(key, b, owner)
+    if type(b) ~= "table" then return end
+    local level = tonumber(field(b, "level"))
+    local n_cards = 0
+    local assigned = field(b, "assignedCards")
+    if type(assigned) == "table" then for _ in pairs(assigned) do n_cards = n_cards + 1 end end
+    local image = plain(field(b, "image"))
+    if type(image) ~= "string" or not image:find("%.png$") or image:find("missing") then image = nil end
+    image = image and ("Assets-SD/" .. image:gsub("^Assets[^/]*/", "")) or ("Assets-SD/" .. BUILDING_ART[key])
+    buildings[#buildings + 1] = {
+      key = key, owner = owner, name = plain(field(b, "name")), type = plain(field(b, "buildingType")),
+      level = level, max_level = tonumber(field(b, "maxLevel")), cards = n_cards, image = image,
+    }
+  end
+  add_building("gold", field(p, "goldBuilding"), "player")
+  add_building("bank", field(p, "bankBuilding"), "player")
+  local tribe_for_buildings = field(p, "tribe")
+  add_building("mainhall", field(tribe_for_buildings, "mainhallBuilding"), "tribe")
+  add_building("defense", field(tribe_for_buildings, "defensiveBuilding"), "tribe")
+  add_building("offense", field(tribe_for_buildings, "offensiveBuilding"), "tribe")
+  add_building("cooldown", field(tribe_for_buildings, "cooldownBuilding"), "tribe")
 
   -- the avatar the player picked: player/load "avatar_id" -> Models.Player sets
   -- mainPlayer.avatar = Data.Avatars.getAvatarByID(avatar_id), a Models.Avatar
@@ -691,6 +751,8 @@ local function write_snapshot(reason)
       league_rank = tonumber(field(p, "leagueRank")), league_id = tonumber(field(p, "leagueId")),
       won_battles = tonumber(field(p, "wonBattleNum")), lost_battles = tonumber(field(p, "lostBattleNum")),
       tribe = plain(field(tribe, "name")),
+      tribe_rank = tonumber(field(tribe, "rank")),
+      bank = tonumber(field(p, "bankAccountBalance", "bank_account_balance")),
       avatar_id = avatar_id,
     },
     avatar = (avatar_id or avatar_image) and {
@@ -699,13 +761,15 @@ local function write_snapshot(reason)
     } or nil,
     restore_key = restore,
     achievements = { unlocked = unlocked, total = total },
+    achievement_list = achievement_list,
+    buildings = buildings,
     cards_total = card_total,
     cards = list,
     heroes = heroes,
     catalog = { cards = next(base) ~= nil, fruits = next(fruits) ~= nil },
   }
   local without_time = json_encode({ snap.player, snap.cards, snap.heroes, snap.achievements, restore,
-    snap.avatar })
+    snap.avatar, buildings, achievement_list })
   if without_time == last_snapshot then
     if reason ~= "periodic" then fclog("snapshot", tostring(reason) .. ": unchanged") end
     return true
@@ -720,9 +784,12 @@ local function write_snapshot(reason)
   local ok = os.rename(path .. ".tmp", path)
   if ok then
     last_snapshot = without_time
-    fclog("snapshot", string.format("%s: name=%s level=%s avatar=%s (%s) cards=%d (%d kinds) heroes=%d achievements=%d/%d",
+    local bl = {}
+    for _, b in ipairs(buildings) do bl[#bl + 1] = b.key .. "=" .. tostring(b.level) end
+    fclog("snapshot", string.format("%s: name=%s level=%s avatar=%s (%s) cards=%d (%d kinds) heroes=%d achievements=%d/%d (list %d) buildings=%d [%s] gold=%s nectar=%s",
       tostring(reason), tostring(snap.player.name), tostring(snap.player.level), tostring(avatar_id),
-      tostring(avatar_image), card_total, #list, #heroes, unlocked, total))
+      tostring(avatar_image), card_total, #list, #heroes, unlocked, total, #achievement_list, #buildings,
+      table.concat(bl, ","), tostring(snap.player.gold), tostring(snap.player.nectar)))
     dlog("INFO", "profile snapshot written (" .. tostring(reason) .. ")")
   end
   return ok

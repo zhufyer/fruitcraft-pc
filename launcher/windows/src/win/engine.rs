@@ -6,30 +6,31 @@ use crate::logf;
 use crate::paths::Install;
 use crate::placement;
 use crate::server::Server;
-use crate::settings::WindowMode;
+use crate::settings::{SavedRect, WindowMode};
 use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    ClientToScreen, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, VK_F11,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, LoadImageW, MsgWaitForMultipleObjects,
-    PeekMessageW, PostMessageW, SendMessageTimeoutW, SetWindowLongPtrW, SetWindowPos,
-    ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON,
-    MSG, PM_REMOVE, QS_ALLINPUT, SMTO_ABORTIFHUNG, SM_CXICON, SM_CXSMICON, SWP_ASYNCWINDOWPOS,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, WM_CLOSE, WM_HOTKEY, WM_SETICON,
-    WM_SETTEXT, WS_CAPTION, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE,
-    WS_EX_WINDOWEDGE, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    AdjustWindowRectEx, EnumChildWindows, EnumWindows, GetClassNameW, GetClientRect,
+    GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, LoadImageW, MsgWaitForMultipleObjects, PeekMessageW, PostMessageW,
+    SendMessageTimeoutW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE,
+    GW_OWNER, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, MSG, PM_REMOVE, QS_ALLINPUT,
+    SMTO_ABORTIFHUNG, SM_CXICON, SM_CXSMICON, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_RESTORE, WM_CLOSE, WM_HOTKEY, WM_SETICON, WM_SETTEXT, WS_CAPTION,
+    WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_MAXIMIZE,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 /// What the launcher tells the game.
@@ -107,6 +108,20 @@ pub struct Outcome {
     pub gl_error: bool,
     /// Window mode at the end (F11 switches it while the game runs).
     pub window: WindowMode,
+    /// Last client rectangle (screen coordinates) of the game window while it
+    /// was not full screen, minimised or maximised.
+    pub rect: Option<SavedRect>,
+}
+
+/// How the game window is to be placed.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    /// Mode chosen in Settings (F11 switches between full screen and it).
+    pub mode: WindowMode,
+    /// Client size chosen in Settings.
+    pub size: (u32, u32),
+    /// Remembered client rectangle (Settings: remember size and place).
+    pub saved: Option<SavedRect>,
 }
 
 /// Seconds a window may stay "not responding" before the player is told.
@@ -114,17 +129,12 @@ const HUNG_REPORT_AFTER: Duration = Duration::from_secs(30);
 
 /// Watches the engine until it exits. `on_hung` runs once when its window
 /// stops responding for `HUNG_REPORT_AFTER` (it may block, e.g. a message box).
-pub fn supervise(
-    mut child: Child,
-    window_mode: WindowMode,
-    scale: u32,
-    on_hung: impl Fn(),
-) -> Outcome {
+pub fn supervise(mut child: Child, place: Placement, on_hung: impl Fn()) -> Outcome {
     let pid = child.id();
     let process = child.as_raw_handle();
-    let mut mode = window_mode;
+    let mut mode = place.mode;
     let icons = Icons::load();
-    // F11: full screen <-> large window. A thread hotkey: only acted on while
+    // F11: full screen <-> the chosen mode (a window when full screen was chosen). A thread hotkey: only acted on while
     // the game window is in front.
     // SAFETY: plain registration for this thread; undone before returning.
     let hotkey =
@@ -142,7 +152,7 @@ pub fn supervise(
         pid,
         process as HANDLE,
         &mut mode,
-        scale,
+        place,
         &icons,
         on_hung,
     );
@@ -162,10 +172,20 @@ fn supervise_loop(
     pid: u32,
     process: HANDLE,
     mode: &mut WindowMode,
-    scale: u32,
+    place: Placement,
     icons: &Icons,
     on_hung: impl Fn(),
 ) -> Outcome {
+    // the mode F11 comes back to
+    let base = if place.mode == WindowMode::Fullscreen {
+        WindowMode::Windowed
+    } else {
+        place.mode
+    };
+    // client rectangle to come back to (remembered, then this session's)
+    let mut last: Option<SavedRect> = place.saved;
+    // read from the window in this session
+    let mut seen: Option<SavedRect> = None;
     let started = Instant::now();
     let mut window: Option<HWND> = None;
     let mut window_seen = false;
@@ -188,6 +208,7 @@ fn supervise_loop(
                     window_seen,
                     gl_error: gl_error_at.is_some(),
                     window: *mode,
+                    rect: seen,
                 };
             }
             Ok(None) => {}
@@ -199,6 +220,7 @@ fn supervise_loop(
                     window_seen,
                     gl_error: gl_error_at.is_some(),
                     window: *mode,
+                    rect: seen,
                 };
             }
         }
@@ -256,17 +278,21 @@ fn supervise_loop(
             continue;
         };
 
+        // a placement is asynchronous: read the window back on the next round
+        let mut placed_now = false;
         if toggle {
             toggle = false;
             // SAFETY: plain query.
             let front = unsafe { GetForegroundWindow() };
             if placed && front == w {
-                *mode = match *mode {
-                    WindowMode::Fullscreen => WindowMode::Windowed,
-                    WindowMode::Windowed => WindowMode::Fullscreen,
+                *mode = if *mode == WindowMode::Fullscreen {
+                    base
+                } else {
+                    WindowMode::Fullscreen
                 };
                 logf!("F11: window mode {}", mode.as_str());
-                place_window(w, *mode, scale);
+                place_window(w, *mode, place.size, last);
+                placed_now = true;
             }
         }
         // let the runtime finish its own sizing first, then title, icon and
@@ -275,10 +301,22 @@ fn supervise_loop(
         if !placed && seen_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(1500)) {
             placed = true;
             set_title_and_icon(w, icons);
-            place_window(w, *mode, scale);
-        } else if placed && has_frame(w) {
+            place_window(w, *mode, place.size, last);
+        } else if placed && *mode != WindowMode::Windowed && has_frame(w) {
             logf!("engine window got its frame back: {}", rect_text(w));
-            place_window(w, *mode, scale);
+            place_window(w, *mode, place.size, last);
+        } else if placed && *mode == WindowMode::Windowed && !has_caption(w) {
+            logf!("engine window lost its title bar: {}", rect_text(w));
+            place_window(w, *mode, place.size, last);
+        } else if placed && !placed_now && *mode != WindowMode::Fullscreen {
+            // remember where the player moved / sized it
+            if let Some(r) = client_rect(w) {
+                if seen != Some(r) {
+                    logf!("engine window client {}x{} at {},{}", r.w, r.h, r.x, r.y);
+                    seen = Some(r);
+                    last = Some(r);
+                }
+            }
         }
 
         // SAFETY: w is a window handle (possibly stale, which the API tolerates).
@@ -458,6 +496,44 @@ fn set_title_and_icon(w: HWND, icons: &Icons) {
 }
 
 const FRAME: isize = (WS_CAPTION | WS_THICKFRAME) as isize;
+/// A normal window: title bar, sizing frame, minimise / maximise buttons.
+const WINDOWED: isize =
+    (WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) as isize;
+
+fn has_caption(w: HWND) -> bool {
+    // SAFETY: plain queries; a stale handle answers 0.
+    unsafe {
+        IsIconic(w) == 0
+            && GetWindowLongPtrW(w, GWL_STYLE) & WS_CAPTION as isize == WS_CAPTION as isize
+    }
+}
+
+/// Client rectangle in screen coordinates (None when minimised / maximised /
+/// gone). Neither call sends a message to the window, so a hung engine
+/// cannot block it.
+fn client_rect(w: HWND) -> Option<SavedRect> {
+    // SAFETY: plain queries with valid out pointers.
+    unsafe {
+        if IsIconic(w) != 0 || IsZoomed(w) != 0 {
+            return None;
+        }
+        let mut c: RECT = std::mem::zeroed();
+        if GetClientRect(w, &mut c) == 0 {
+            return None;
+        }
+        let mut p = POINT { x: 0, y: 0 };
+        if ClientToScreen(w, &mut p) == 0 {
+            return None;
+        }
+        let r = SavedRect {
+            x: p.x,
+            y: p.y,
+            w: c.right - c.left,
+            h: c.bottom - c.top,
+        };
+        (r.w >= 200 && r.h >= 120).then_some(r)
+    }
+}
 
 fn has_frame(w: HWND) -> bool {
     // SAFETY: plain queries; a stale handle answers 0.
@@ -479,25 +555,48 @@ fn monitor_rects(w: HWND) -> (Rect, Rect) {
     }
 }
 
-/// Removes the title bar and frame and puts the window where `mode` wants
-/// it. Asynchronous: nothing here can block on a hung engine.
-fn place_window(w: HWND, mode: WindowMode, scale: u32) {
+/// Gives the window the style `mode` wants (a normal framed window, or no
+/// title bar and frame) and puts it there: the chosen client size (or the
+/// remembered client rectangle) inside the frame, or the whole monitor.
+/// Asynchronous: nothing here can block on a hung engine.
+fn place_window(w: HWND, mode: WindowMode, size: (u32, u32), saved: Option<SavedRect>) {
     // SAFETY: style changes and an asynchronous SetWindowPos on the engine's
     // top-level window; all of them tolerate a stale handle.
     unsafe {
         if IsZoomed(w) != 0 {
             ShowWindowAsync(w, SW_RESTORE);
         }
-        let style = GetWindowLongPtrW(w, GWL_STYLE);
-        let borderless =
-            (style & !(FRAME | WS_MAXIMIZEBOX as isize | WS_MAXIMIZE as isize)) | WS_POPUP as isize;
-        SetWindowLongPtrW(w, GWL_STYLE, borderless);
+        let style = GetWindowLongPtrW(w, GWL_STYLE) & !(WS_MAXIMIZE as isize);
+        let style = if mode == WindowMode::Windowed {
+            (style & !(WS_POPUP as isize)) | WINDOWED
+        } else {
+            (style & !(FRAME | WS_MAXIMIZEBOX as isize)) | WS_POPUP as isize
+        };
+        SetWindowLongPtrW(w, GWL_STYLE, style);
         let ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
         let edges =
             (WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE | WS_EX_WINDOWEDGE) as isize;
-        SetWindowLongPtrW(w, GWL_EXSTYLE, ex & !edges);
+        let ex = ex & !edges;
+        SetWindowLongPtrW(w, GWL_EXSTYLE, ex);
+        let frame = if mode == WindowMode::Windowed {
+            let mut r = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            AdjustWindowRectEx(&mut r, style as u32, 0, ex as u32);
+            placement::Frame {
+                l: -r.left,
+                t: -r.top,
+                r: r.right,
+                b: r.bottom,
+            }
+        } else {
+            placement::Frame::default()
+        };
         let (monitor, work) = monitor_rects(w);
-        let r = placement::game_rect(mode, scale, monitor, work);
+        let r = placement::game_rect(mode, size, saved, frame, monitor, work);
         SetWindowPos(
             w,
             std::ptr::null_mut(),
@@ -508,12 +607,23 @@ fn place_window(w: HWND, mode: WindowMode, scale: u32) {
             SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
         logf!(
-            "engine window: borderless {} at {},{} {}x{}",
+            "engine window: {} at {},{} {}x{} (client {}x{}, frame {},{},{},{}{})",
             mode.as_str(),
             r.x,
             r.y,
             r.w,
-            r.h
+            r.h,
+            r.w - frame.l - frame.r,
+            r.h - frame.t - frame.b,
+            frame.l,
+            frame.t,
+            frame.r,
+            frame.b,
+            if saved.is_some() && mode != WindowMode::Fullscreen {
+                ", remembered place"
+            } else {
+                ""
+            }
         );
     }
 }

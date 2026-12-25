@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.2.3 - game window modes and sizes, profile delete, buildings / achievements / resources
+
+Pre-release (branch `v0.2.3`).
+
+**Game window (Settings → نمایش)**
+* Three modes: windowed (new default: a normal window with title bar and
+  sizing frame whose client area is exactly the chosen size, default
+  1280×720), borderless window, full screen. F11 in the game toggles full
+  screen ↔ the chosen mode for the session (the chosen mode is kept).
+* Sizes 960×540, 1280×720, 1366×768, 1600×900, 1920×1080 or a custom size
+  (typed as `1440x810`, Persian digits accepted). A size that does not fit
+  the screen becomes the largest preset that does.
+* «اندازه و جای پنجره را به خاطر بسپار» (on by default): the game opens
+  where it was last, with the size the player dragged it to (kept on screen).
+* `window.txt` is now `<mode> <W>x<H> remember=<0|1> [rect=x,y,w,h]`; 0.2.2
+  files fall back to the new default.
+
+**Profiles**
+* Delete from the trash icon on each row, the right-click menu
+  (تغییر نام / پشتیبان‌گیری / حذف) or the Delete key; one in-window dialog
+  with «اول پشتیبان بگیر» and the optional «حذف اطلاعات ذخیره‌شده این پروفایل
+  هم», which removes only that profile's own `fruitcraft-profile-N` folder
+  (profile 1: only the game's account files in the plain save folder).
+* Deleting the last profile creates a fresh «پروفایل ۱».
+* The sidebar shows the in-game player name unless the profile was given a
+  name of its own.
+
+**Account**
+* New sub pages «ساختمان‌ها» (gold mine, bank, tribe buildings with level and
+  cards, then the resources: gold, nectar, XP, rank, power, league, wins,
+  losses, tribe — each with the game's own icon) and «دستاوردها» (every
+  achievement of the game with its image; locked ones faded). Keys 1-5.
+* The bootstrap snapshot carries buildings, the full achievement list, tribe
+  rank and bank balance (read from the game's own models, nothing sent).
+
 ## v0.2.2 - ZHUFYER PLAY launcher, account card, debug mode, accounts per profile, borderless game, installer, auto-update
 
 Pre-release (branch `v0.2.2`).

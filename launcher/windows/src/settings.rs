@@ -4,7 +4,8 @@
 //! %APPDATA%\Fruitcraft\lastprofile.txt          selected profile id
 //! %APPDATA%\Fruitcraft\server.txt               "mycountry" | "auto" | "global"
 //! %APPDATA%\Fruitcraft\graphics.txt             "auto" | "software"   (0.2.1+)
-//! %APPDATA%\Fruitcraft\window.txt               "fullscreen" | "windowed" [scale %] (0.2.2+)
+//! %APPDATA%\Fruitcraft\window.txt               "<mode> <W>x<H> remember=<0|1> [rect=x,y,w,h]" (0.2.2+;
+//!                                               mode "windowed" | "borderless" | "fullscreen")
 //! %APPDATA%\Fruitcraft\update.txt               "auto" | "off": check for updates at start (0.2.2+)
 //! %APPDATA%\Fruitcraft\profiles\pN\profile.txt  profile N's name (file = profile exists)
 //! %APPDATA%\Fruitcraft\profiles\pN\profile.deleted.txt
@@ -30,31 +31,93 @@ pub const MAX_NAME_CHARS: usize = 32;
 /// How the game window is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowMode {
+    /// A normal window with title bar and sizing frame (default).
+    Windowed,
+    /// A window without title bar or frame.
+    Borderless,
     /// Borderless, covering the whole screen.
     Fullscreen,
-    /// Borderless 16:9 window, `scale` percent of the work area.
-    Windowed,
 }
 
 impl WindowMode {
+    pub const ALL: [WindowMode; 3] = [
+        WindowMode::Windowed,
+        WindowMode::Borderless,
+        WindowMode::Fullscreen,
+    ];
     pub fn as_str(self) -> &'static str {
         match self {
-            WindowMode::Fullscreen => "fullscreen",
             WindowMode::Windowed => "windowed",
+            WindowMode::Borderless => "borderless",
+            WindowMode::Fullscreen => "fullscreen",
         }
     }
     pub fn parse(s: &str) -> Option<WindowMode> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "windowed" | "window" | "framed" => Some(WindowMode::Windowed),
+            "borderless" => Some(WindowMode::Borderless),
             "fullscreen" | "full" => Some(WindowMode::Fullscreen),
-            "windowed" | "window" => Some(WindowMode::Windowed),
             _ => None,
         }
     }
 }
 
-/// Window sizes offered for the windowed mode (percent of the work area).
-pub const WINDOW_SCALES: [u32; 3] = [70, 85, 100];
-pub const DEFAULT_SCALE: u32 = 85;
+/// Game window sizes offered in Settings (client area, 16:9-ish).
+pub const RESOLUTIONS: [(u32, u32); 5] = [
+    (960, 540),
+    (1280, 720),
+    (1366, 768),
+    (1600, 900),
+    (1920, 1080),
+];
+pub const DEFAULT_SIZE: (u32, u32) = (1280, 720);
+/// Bounds for a custom size (the work area clamps it further when placed).
+pub const MIN_SIZE: (u32, u32) = (640, 360);
+pub const MAX_SIZE: (u32, u32) = (7680, 4320);
+
+/// `"1440x810"`, `"1440×810"`, `"1440 810"`, Persian / Arabic digits.
+pub fn parse_size(s: &str) -> Option<(u32, u32)> {
+    let ascii: String = s
+        .chars()
+        .map(|c| match c {
+            '۰'..='۹' => char::from(b'0' + (c as u32 - '۰' as u32) as u8),
+            '٠'..='٩' => char::from(b'0' + (c as u32 - '٠' as u32) as u8),
+            'x' | 'X' | '×' | '*' | ',' | '،' => ' ',
+            c => c,
+        })
+        .collect();
+    let mut it = ascii.split_whitespace().map(|p| p.parse::<u32>().ok());
+    let (w, h) = (it.next()??, it.next()??);
+    if it.next().is_some() {
+        return None;
+    }
+    Some(clamp_size((w, h)))
+}
+
+pub fn clamp_size((w, h): (u32, u32)) -> (u32, u32) {
+    (
+        w.clamp(MIN_SIZE.0, MAX_SIZE.0),
+        h.clamp(MIN_SIZE.1, MAX_SIZE.1),
+    )
+}
+
+/// Game window client rectangle (screen coordinates) remembered from the last session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// What deleting a profile did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Deleted {
+    /// Files / folders of the game's save removed (wipe chosen).
+    pub wiped: Vec<PathBuf>,
+    /// The fresh profile created because the last one was deleted.
+    pub created: Option<usize>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
@@ -71,7 +134,12 @@ pub struct Settings {
     pub server: ServerChoice,
     pub graphics: GraphicsChoice,
     pub window: WindowMode,
-    pub window_scale: u32,
+    /// Game window client size (Windowed / Borderless).
+    pub window_size: (u32, u32),
+    /// Remember the game window's size and position after each session.
+    pub remember_window: bool,
+    /// The remembered rectangle (cleared when the size is changed in Settings).
+    pub window_rect: Option<SavedRect>,
     /// Check the release manifest for a newer version at every start.
     pub auto_update: bool,
     /// Existing profiles, ordered by id.
@@ -88,21 +156,11 @@ impl Settings {
         let graphics = read_trimmed(&dir.join("graphics.txt"))
             .and_then(|s| GraphicsChoice::parse(&s))
             .unwrap_or(GraphicsChoice::Auto);
-        let (window, window_scale) = read_trimmed(&dir.join("window.txt"))
-            .map(|s| {
-                let mut parts = s.split_whitespace();
-                let mode = parts
-                    .next()
-                    .and_then(WindowMode::parse)
-                    .unwrap_or(WindowMode::Fullscreen);
-                let scale = parts
-                    .next()
-                    .and_then(|p| p.parse::<u32>().ok())
-                    .filter(|p| WINDOW_SCALES.contains(p))
-                    .unwrap_or(DEFAULT_SCALE);
-                (mode, scale)
-            })
-            .unwrap_or((WindowMode::Fullscreen, DEFAULT_SCALE));
+        let (window, window_size, remember_window, window_rect) = parse_window(
+            read_trimmed(&dir.join("window.txt"))
+                .as_deref()
+                .unwrap_or(""),
+        );
         let auto_update = read_trimmed(&dir.join("update.txt"))
             .map(|s| {
                 !matches!(
@@ -134,7 +192,9 @@ impl Settings {
             server,
             graphics,
             window,
-            window_scale,
+            window_size,
+            remember_window,
+            window_rect,
             auto_update,
             profiles,
         }
@@ -212,21 +272,73 @@ impl Settings {
         Ok(())
     }
 
-    /// Removes a profile from the launcher. Its game data stays on disk (the
-    /// id is never reused), so a backup or the recovery code can bring the
-    /// account back. The last profile cannot be removed.
-    pub fn delete_profile(&mut self, id: usize) -> io::Result<()> {
-        if self.profiles.len() <= 1 {
-            return Err(io::Error::other("the last profile cannot be removed"));
+    /// Removes a profile from the launcher (the id is never reused). Its game
+    /// save stays on disk unless `wipe_saves`, so a backup or the recovery
+    /// code can bring the account back. Deleting the selected profile selects
+    /// its neighbour; deleting the last one creates a fresh profile named
+    /// `fresh_name`.
+    pub fn delete_profile(
+        &mut self,
+        id: usize,
+        wipe_saves: bool,
+        fresh_name: &str,
+    ) -> io::Result<Deleted> {
+        let Some(index) = self.index_of(id) else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such profile"));
+        };
+        let mut done = Deleted::default();
+        if wipe_saves {
+            done.wiped = self.wipe_saves(id)?;
         }
         let file = profile_file(&self.dir, id);
         fs::rename(&file, file.with_file_name("profile.deleted.txt"))?;
-        self.profiles.retain(|p| p.id != id);
-        if self.selected == id {
-            let first = self.profiles[0].id;
-            self.save_selected(first)?;
+        self.profiles.remove(index);
+        if self.profiles.is_empty() {
+            let fresh = self.create_profile(fresh_name)?;
+            done.created = Some(fresh);
+            self.save_selected(fresh)?;
+        } else if self.selected == id || !self.exists(self.selected) {
+            let next = self.profiles[index.min(self.profiles.len() - 1)].id;
+            self.save_selected(next)?;
         }
-        Ok(())
+        Ok(done)
+    }
+
+    /// Removes the game's save of profile `id`: its own `fruitcraft-profile-N`
+    /// folder, or for profile 1 (the plain Documents folder, shared with
+    /// everything else there) only the account files the game writes. The
+    /// launcher-side `game.txt` and `import\` go too.
+    fn wipe_saves(&self, id: usize) -> io::Result<Vec<PathBuf>> {
+        let mut gone = Vec::new();
+        let info = crate::account::read_game_info(&self.game_info_file(id));
+        if let Some(folder) = info.folder.filter(|f| f.is_dir()) {
+            let own = folder
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .is_some_and(|n| n == format!("fruitcraft-profile-{id}"));
+            if own {
+                fs::remove_dir_all(&folder)?;
+                gone.push(folder);
+            } else if id == 1 {
+                // profile 1 lives in the plain save folder: only its account files
+                for f in PROFILE1_ACCOUNT_FILES {
+                    let p = folder.join(f);
+                    if p.is_file() {
+                        fs::remove_file(&p)?;
+                        gone.push(p);
+                    }
+                }
+            }
+        }
+        let info_file = self.game_info_file(id);
+        if info_file.is_file() {
+            fs::remove_file(&info_file)?;
+        }
+        let import = self.import_dir(id);
+        if import.is_dir() {
+            fs::remove_dir_all(&import)?;
+        }
+        Ok(gone)
     }
 
     pub fn save_selected(&mut self, id: usize) -> io::Result<()> {
@@ -253,16 +365,48 @@ impl Settings {
         fs::write(self.dir.join("server.txt"), choice.as_str())
     }
 
-    pub fn save_window(&mut self, mode: WindowMode, scale: u32) -> io::Result<()> {
+    pub fn save_window(&mut self, mode: WindowMode) -> io::Result<()> {
         self.window = mode;
-        if WINDOW_SCALES.contains(&scale) {
-            self.window_scale = scale;
+        self.write_window()
+    }
+
+    /// A new game window size (forgets the remembered rectangle).
+    pub fn save_size(&mut self, size: (u32, u32)) -> io::Result<()> {
+        self.window_size = clamp_size(size);
+        self.window_rect = None;
+        self.write_window()
+    }
+
+    pub fn save_remember(&mut self, on: bool) -> io::Result<()> {
+        self.remember_window = on;
+        if !on {
+            self.window_rect = None;
         }
+        self.write_window()
+    }
+
+    /// After a session: the window's last rectangle (kept only when remembering).
+    pub fn save_rect(&mut self, rect: Option<SavedRect>) -> io::Result<()> {
+        if !self.remember_window {
+            return Ok(());
+        }
+        self.window_rect = rect.filter(|r| r.w >= 200 && r.h >= 120);
+        self.write_window()
+    }
+
+    fn write_window(&self) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
-        fs::write(
-            self.dir.join("window.txt"),
-            format!("{} {}", mode.as_str(), self.window_scale),
-        )
+        let mut line = format!(
+            "{} {}x{} remember={}",
+            self.window.as_str(),
+            self.window_size.0,
+            self.window_size.1,
+            u8::from(self.remember_window)
+        );
+        if let Some(r) = self.window_rect {
+            line.push_str(&format!(" rect={},{},{},{}", r.x, r.y, r.w, r.h));
+        }
+        fs::write(self.dir.join("window.txt"), line)
     }
 
     /// `profiles\pN` (launcher-side files of profile N).
@@ -279,6 +423,44 @@ impl Settings {
     pub fn import_dir(&self, id: usize) -> PathBuf {
         self.profile_dir(id).join("import")
     }
+}
+
+/// Account files the game keeps in profile 1's save folder (plain Documents).
+const PROFILE1_ACCOUNT_FILES: [&str; 3] = [
+    "settings.txt",
+    "fruitcraft-pc-device.txt",
+    "profile-snapshot.json",
+];
+
+/// `window.txt`. Files of earlier 0.2.x builds (`"fullscreen 85"`: a mode
+/// and a percent) fall back to the new default, a 1280 x 720 window.
+fn parse_window(text: &str) -> (WindowMode, (u32, u32), bool, Option<SavedRect>) {
+    let default = (WindowMode::Windowed, DEFAULT_SIZE, true, None);
+    let mut parts = text.split_whitespace();
+    let Some(mode) = parts.next().and_then(WindowMode::parse) else {
+        return default;
+    };
+    let Some(size) = parts
+        .next()
+        .and_then(|p| p.contains(['x', 'X', '×']).then(|| parse_size(p)).flatten())
+    else {
+        return default;
+    };
+    let mut remember = true;
+    let mut rect = None;
+    for p in parts {
+        if let Some(v) = p.strip_prefix("remember=") {
+            remember = v != "0";
+        } else if let Some(v) = p.strip_prefix("rect=") {
+            let n: Vec<i32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+            if let [x, y, w, h] = n[..] {
+                if w >= 200 && h >= 120 {
+                    rect = Some(SavedRect { x, y, w, h });
+                }
+            }
+        }
+    }
+    (mode, size, remember, rect.filter(|_| remember))
 }
 
 fn profile_file(dir: &Path, id: usize) -> PathBuf {
@@ -339,8 +521,9 @@ mod tests {
         let s = Settings::load(&d);
         assert_eq!(s.selected, 1);
         assert_eq!(s.server, ServerChoice::Auto);
-        assert_eq!(s.window, WindowMode::Fullscreen);
-        assert_eq!(s.window_scale, DEFAULT_SCALE);
+        assert_eq!(s.window, WindowMode::Windowed, "windowed by default");
+        assert_eq!(s.window_size, (1280, 720));
+        assert!(s.remember_window && s.window_rect.is_none());
         assert!(s.profiles.is_empty());
         assert!(s.auto_update, "update checks are on by default");
         assert_eq!(s.next_id(), 1);
@@ -380,15 +563,49 @@ mod tests {
         assert_eq!(id, 4);
         s.save_selected(id).unwrap();
         s.save_server(ServerChoice::Iran).unwrap();
-        s.save_window(WindowMode::Windowed, 70).unwrap();
+        s.save_window(WindowMode::Borderless).unwrap();
+        s.save_size((1600, 900)).unwrap();
+        s.save_rect(Some(SavedRect {
+            x: 10,
+            y: 20,
+            w: 1616,
+            h: 939,
+        }))
+        .unwrap();
         let again = Settings::load(&d);
         assert_eq!(again.profile(4).unwrap().name, "سارا  تست");
         assert_eq!(again.selected, 4);
         assert_eq!(again.server, ServerChoice::Iran);
         assert_eq!(
-            (again.window, again.window_scale),
-            (WindowMode::Windowed, 70)
+            (again.window, again.window_size, again.remember_window),
+            (WindowMode::Borderless, (1600, 900), true)
         );
+        assert_eq!(
+            again.window_rect,
+            Some(SavedRect {
+                x: 10,
+                y: 20,
+                w: 1616,
+                h: 939
+            })
+        );
+        let mut again = again;
+        again.save_size((1280, 720)).unwrap();
+        assert!(
+            Settings::load(&d).window_rect.is_none(),
+            "a new size forgets the rect"
+        );
+        again.save_remember(false).unwrap();
+        again
+            .save_rect(Some(SavedRect {
+                x: 1,
+                y: 1,
+                w: 900,
+                h: 500,
+            }))
+            .unwrap();
+        let l = Settings::load(&d);
+        assert!(!l.remember_window && l.window_rect.is_none());
         assert_eq!(
             fs::read_to_string(d.join("server.txt")).unwrap(),
             "mycountry"
@@ -402,23 +619,26 @@ mod tests {
         let mut s = Settings::load(&d);
         s.ensure_one("پروفایل ۱").unwrap();
         assert_eq!(s.profiles.len(), 1);
-        assert!(s.delete_profile(1).is_err(), "last profile stays");
         let b = s.create_profile("b").unwrap();
         let c = s.create_profile("c").unwrap();
         assert_eq!((b, c), (2, 3));
-        s.save_selected(c).unwrap();
-        s.delete_profile(c).unwrap();
-        assert_eq!(s.selected, 1, "selection moves to the first profile");
+        s.save_selected(b).unwrap();
+        let r = s.delete_profile(b, false, "x").unwrap();
+        assert_eq!(r, Deleted::default());
+        assert_eq!(s.selected, 3, "selection moves to the neighbour below");
+        s.delete_profile(3, false, "x").unwrap();
+        assert_eq!(s.selected, 1, "... or above for the last row");
         assert!(d.join("profiles/p3/profile.deleted.txt").is_file());
+        // the last profile: a fresh one takes its place
+        let r = s.delete_profile(1, false, "پروفایل ۱").unwrap();
+        assert_eq!(r.created, Some(4), "deleted ids are not reused");
+        assert_eq!(s.selected, 4);
+        assert_eq!(s.profile(4).unwrap().name, "پروفایل ۱");
         let mut again = Settings::load(&d);
-        assert_eq!(again.profiles.len(), 2);
-        assert_eq!(
-            again.create_profile("d").unwrap(),
-            4,
-            "deleted ids are not reused"
-        );
-        again.rename_profile(2, "bb").unwrap();
-        assert_eq!(Settings::load(&d).profile(2).unwrap().name, "bb");
+        assert_eq!(again.profiles.len(), 1);
+        assert_eq!(again.selected, 4);
+        again.rename_profile(4, "bb").unwrap();
+        assert_eq!(Settings::load(&d).profile(4).unwrap().name, "bb");
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -428,13 +648,14 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("lastprofile.txt"), "9").unwrap();
         fs::write(d.join("server.txt"), "??").unwrap();
-        fs::write(d.join("window.txt"), "windowed 33").unwrap();
+        fs::write(d.join("window.txt"), "fullscreen 85").unwrap(); // 0.2.2 beta format
         let mut s = Settings::load(&d);
         assert_eq!(s.selected, 1);
         assert_eq!(s.server, ServerChoice::Auto);
         assert_eq!(
-            (s.window, s.window_scale),
-            (WindowMode::Windowed, DEFAULT_SCALE)
+            (s.window, s.window_size),
+            (WindowMode::Windowed, DEFAULT_SIZE),
+            "old files fall back to the 1280 x 720 window"
         );
         // far more than the 8 of 0.2.1: no limit any more
         for i in 0..25 {
@@ -445,6 +666,70 @@ mod tests {
         let reloaded = Settings::load(&d);
         assert_eq!(reloaded.profiles.len(), 25);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn wipe_saves() {
+        let d = tmp("wipe");
+        let docs = tmp("wipedocs");
+        let mut s = Settings::load(&d);
+        s.ensure_one("a").unwrap();
+        let two = s.create_profile("b").unwrap();
+        let f2 = docs.join("fruitcraft-profile-2");
+        fs::create_dir_all(f2.join("ImageCache")).unwrap();
+        fs::write(f2.join("settings.txt"), "{}").unwrap();
+        fs::write(
+            s.game_info_file(two),
+            format!("profile=2\nfolder={}\ndevice=x\n", f2.display()),
+        )
+        .unwrap();
+        fs::write(docs.join("settings.txt"), "{}").unwrap();
+        fs::write(docs.join("other.doc"), "keep").unwrap();
+        fs::write(
+            s.game_info_file(1),
+            format!("profile=1\nfolder={}\ndevice=y\n", docs.display()),
+        )
+        .unwrap();
+        // kept by default
+        let r = s.delete_profile(two, false, "x").unwrap();
+        assert!(r.wiped.is_empty() && f2.is_dir());
+        let three = s.create_profile("c").unwrap();
+        let f3 = docs.join("fruitcraft-profile-3");
+        fs::create_dir_all(&f3).unwrap();
+        fs::write(
+            s.game_info_file(three),
+            format!("profile=3\nfolder={}\n", f3.display()),
+        )
+        .unwrap();
+        let r = s.delete_profile(three, true, "x").unwrap();
+        assert_eq!(r.wiped, vec![f3.clone()]);
+        assert!(!f3.exists() && !s.game_info_file(three).exists());
+        // another profile pointing at the plain folder never touches it
+        let four = s.create_profile("d").unwrap();
+        fs::write(
+            s.game_info_file(four),
+            format!("profile=4\nfolder={}\n", docs.display()),
+        )
+        .unwrap();
+        let r = s.delete_profile(four, true, "x").unwrap();
+        assert!(r.wiped.is_empty() && docs.join("settings.txt").is_file());
+        // profile 1 = plain Documents: only the game's account files go
+        let r = s.delete_profile(1, true, "fresh").unwrap();
+        assert_eq!(r.wiped, vec![docs.join("settings.txt")]);
+        assert!(docs.join("other.doc").is_file() && docs.is_dir());
+        assert_eq!(r.created, Some(5));
+        fs::remove_dir_all(&d).unwrap();
+        fs::remove_dir_all(&docs).unwrap();
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("1440x810"), Some((1440, 810)));
+        assert_eq!(parse_size(" ۱۲۸۰ × ۷۲۰ "), Some((1280, 720)));
+        assert_eq!(parse_size("100 50"), Some(MIN_SIZE));
+        assert_eq!(parse_size("1280"), None);
+        assert_eq!(parse_size("a x b"), None);
+        assert_eq!(parse_size("1 2 3"), None);
     }
 
     #[test]

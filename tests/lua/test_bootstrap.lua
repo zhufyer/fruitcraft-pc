@@ -269,7 +269,9 @@ do
   }
   local fruits = { [100] = { smallImage = "fruits/Almond.png" }, [200] = { smallImage = "fruits/Hushidar.png" } }
   local r = run({ env = { FRUITCRAFT_PROFILE = "2", FRUITCRAFT_PROFILE_ISOLATION = "1" },
-    base_cards = base, base_fruits = fruits, base_achievements = { {}, {}, {}, {} } })
+    base_cards = base, base_fruits = fruits, base_achievements = {
+      { id = 1, name = "Soldier", image = "Achievements/Battle Achievement 1.png" }, { id = 2, name = "B" },
+      { id = 3, name = "C", recieved = false }, { id = 4, name = "D" } } })
   check(r.ok, "bootstrap runs (snapshot): " .. tostring(r.err))
   _G.mainPlayer = {
     name = "Player\"1", level = 7, xp = 120, gold = 50, nectar = 3, restoreKey = "RK-123456",
@@ -279,6 +281,10 @@ do
     achievements = { [1] = {}, [3] = {} },
     activeHeroID = 700,
     avatar = { id = 7, image = "Assets-SD/Avatars/Avatar7.png", name = "Avatar7" },
+    goldBuilding = { name = "Gold Building", level = 3, maxLevel = 10, buildingType = "gold", image = "General/missing.png",
+                     assignedCards = { 11 } },
+    bankBuilding = { name = "Bank Building", level = 1, buildingType = "bank" },
+    tribe = { name = "Fruity", rank = 5, mainhallBuilding = { level = 2, buildingType = "mainhall" } },
   }
   check(fruitcraftWriteSnapshot("test") == true, "snapshot written")
   local text = read(r.docs .. "/fruitcraft-profile-2/profile-snapshot.json") or ""
@@ -291,6 +297,14 @@ do
   check(text:find('"heroes":[{', 1, true) ~= nil and text:find('"items":2', 1, true) ~= nil, "snapshot: heroes")
   check(text:find('"cards_total":3', 1, true) ~= nil, "snapshot: card total")
   check(text:find('"avatar_id":7', 1, true) ~= nil, "snapshot: player.avatar_id")
+  check(text:find('"key":"gold"', 1, true) ~= nil and text:find('"image":"Assets-SD/Buildings/FC-mine.png"', 1, true) ~= nil
+    and text:find('"level":3', 1, true) ~= nil and text:find('"cards":1', 1, true) ~= nil, "snapshot: gold mine building with level and game art")
+  check(text:find('"key":"mainhall"', 1, true) ~= nil and text:find('"owner":"tribe"', 1, true) ~= nil, "snapshot: tribe buildings")
+  check(text:find('"image":"Assets-SD/Achievements/Battle Achievement 1.png"', 1, true) ~= nil, "snapshot: achievement list with the game's images")
+  check(text:find('"id":1,"image":"Assets-SD/Achievements/Battle Achievement 1.png","limit":null,"name":"Soldier","set":null,"unlocked":true', 1, true) ~= nil
+    or text:find('"unlocked":true', 1, true) ~= nil, "snapshot: unlocked achievement")
+  check(select(2, text:gsub('"unlocked":false', "")) == 2, "snapshot: locked achievements (2 of 4)")
+  check(text:find('"tribe_rank":5', 1, true) ~= nil, "snapshot: tribe rank")
   check(text:find('"image":"Assets-SD/Avatars/Avatar7.png"', 1, true) ~= nil, "snapshot: avatar image (game asset)")
   -- an avatar change in the game is picked up by the next snapshot
   _G.mainPlayer.avatar = { id = 12 }

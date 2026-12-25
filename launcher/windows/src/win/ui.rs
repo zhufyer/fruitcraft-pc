@@ -31,10 +31,12 @@ use crate::account::{self, Account};
 use crate::art::{self, Image};
 use crate::debugcfg::{self, DebugConfig};
 use crate::graphics::{self, GraphicsChoice};
-use crate::layout::{self, AccSub, Hit, Rect, SetSub, Tab, View, HEIGHT, MAIN_W, SKEW, WIDTH};
+use crate::layout::{
+    self, AccSub, Hit, MenuItem, Rect, SetSub, Tab, View, HEIGHT, MAIN_W, SKEW, WIDTH,
+};
 use crate::paths::Install;
 use crate::server::{self, Resolution, Server, ServerChoice};
-use crate::settings::{self, Settings, WindowMode, WINDOW_SCALES};
+use crate::settings::{self, Settings, WindowMode, RESOLUTIONS};
 use crate::snapshot::{self, Snapshot};
 use crate::update::{self, Manifest};
 use crate::{logf, strings};
@@ -47,15 +49,16 @@ use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateSolidBrush, DeleteObject, EndPaint, GetDC, GetDeviceCaps,
-    IntersectClipRect, InvalidateRect, ReleaseDC, RestoreDC, SaveDC, ScreenToClient, SetBkColor,
-    SetTextColor, UpdateWindow, HBRUSH, HDC, HFONT, HGDIOBJ, LOGPIXELSY, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, CreateSolidBrush, DeleteObject, EndPaint, ExcludeClipRect, GetDC,
+    GetDeviceCaps, IntersectClipRect, InvalidateRect, ReleaseDC, RestoreDC, SaveDC, ScreenToClient,
+    SetBkColor, SetTextColor, UpdateWindow, HBRUSH, HDC, HFONT, HGDIOBJ, LOGPIXELSY, PAINTSTRUCT,
+    SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
-    TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_TAB, VK_UP,
+    TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
@@ -65,8 +68,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, IDC_ARROW, IDC_HAND, MSG, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WM_ACTIVATE,
     WM_APP, WM_CHAR, WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
-    WM_SETCURSOR, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW,
-    WS_EX_RTLREADING, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_APPWINDOW, WS_EX_RTLREADING, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
 };
 
 const CLASS_NAME: &str = "FruitcraftPcLauncher";
@@ -90,6 +93,9 @@ const EARLY_EXIT_SECS: u64 = 30;
 /// Key codes the message loop forwards (besides real virtual keys).
 const KEY_EDIT_ENTER: u16 = 0xFFFF;
 const KEY_NEW_PROFILE: u16 = 0xFFFE;
+/// Enter in the custom window size box.
+const KEY_SIZE_ENTER: u16 = 0xFFFD;
+const ES_CENTER: u32 = 0x0001;
 
 // brand palette (ZHUFYER PLAY: #0A0C19 + #16C45F; ZHUFYER DEV: #0B192C + #38BDF8)
 const BG: u32 = 0x0A0C19;
@@ -174,7 +180,6 @@ struct UpdProgress {
 enum Deferred {
     Alert(alert::Kind, String),
     ConfirmLaunch(Resolution),
-    ConfirmDelete(usize, String),
     Backup(usize, String, PathBuf),
     Restore,
     /// Start the verified setup silently (update) and close the launcher.
@@ -291,9 +296,34 @@ impl Intro {
     }
 }
 
+/// The delete dialog of a profile.
+#[derive(Clone, Debug)]
+struct DelDialog {
+    id: usize,
+    name: String,
+    /// Also remove the profile's own game save.
+    wipe: bool,
+    has_code: bool,
+    /// The only profile: a fresh one replaces it.
+    last: bool,
+}
+
+/// One tile of an account page grid.
+struct TileInfo {
+    icon: Option<String>,
+    name: String,
+    sub: String,
+    /// Green frame / text (active hero, unlocked achievement).
+    accent: bool,
+    /// Faded (locked achievement).
+    dim: bool,
+}
+
 struct Ui {
     hwnd: HWND,
     edit: HWND,
+    /// Settings / display: the custom window size box.
+    size_edit: HWND,
     edit_brush: HBRUSH,
     ctx: Context,
     phase: Phase,
@@ -350,6 +380,14 @@ struct Ui {
     avatar_cache: HashMap<(String, i32), Option<Image>>,
     /// Last avatar logged per profile id (logged when it changes).
     avatar_logged: HashMap<usize, Option<String>>,
+    /// Sidebar label of each profile (the in-game name unless the player
+    /// named the profile), by list position.
+    labels: Vec<String>,
+    /// Last label source logged per profile id.
+    label_logged: HashMap<usize, String>,
+    del: Option<DelDialog>,
+    /// Profile context menu: (profile id, row y).
+    menu: Option<(usize, i32)>,
 }
 
 thread_local! {
@@ -403,6 +441,7 @@ pub fn run(mut ctx: Context) -> i32 {
         return 1;
     };
     let edit = create_edit(hwnd, fonts.edit, scale);
+    let size_edit = create_size_edit(hwnd, fonts.edit, scale);
     // SAFETY: plain GDI brush, deleted when the window goes.
     let edit_brush = unsafe { CreateSolidBrush(gdi::colorref(CARD)) };
     let tab = match arg_value("--tab").as_deref() {
@@ -437,6 +476,7 @@ pub fn run(mut ctx: Context) -> i32 {
         *cell.borrow_mut() = Some(Ui {
             hwnd,
             edit,
+            size_edit,
             edit_brush,
             ctx,
             phase: Phase::Idle,
@@ -476,6 +516,10 @@ pub fn run(mut ctx: Context) -> i32 {
             avatars: Vec::new(),
             avatar_cache: HashMap::new(),
             avatar_logged: HashMap::new(),
+            labels: Vec::new(),
+            label_logged: HashMap::new(),
+            del: None,
+            menu: None,
         })
     });
     with_ui(|ui| {
@@ -508,7 +552,7 @@ pub fn run(mut ctx: Context) -> i32 {
             logf!("update: automatic check off (settings)");
         }
     });
-    message_loop(hwnd, edit);
+    message_loop(hwnd, edit, size_edit);
     console::close();
     UI.with(|cell| {
         if let Some(ui) = cell.borrow_mut().take() {
@@ -541,7 +585,7 @@ fn ctrl_down() -> bool {
     unsafe { GetKeyState(VK_CONTROL as i32) < 0 }
 }
 
-fn message_loop(hwnd: HWND, edit: HWND) {
+fn message_loop(hwnd: HWND, edit: HWND, size_edit: HWND) {
     // SAFETY: standard Win32 message loop with a zeroed MSG.
     let mut msg: MSG = unsafe { std::mem::zeroed() };
     loop {
@@ -550,22 +594,30 @@ fn message_loop(hwnd: HWND, edit: HWND) {
             break;
         }
         // only the launcher window's keys (the debug console has its own)
-        if msg.message == WM_KEYDOWN && (msg.hwnd == hwnd || msg.hwnd == edit) {
+        if msg.message == WM_KEYDOWN
+            && (msg.hwnd == hwnd || msg.hwnd == edit || msg.hwnd == size_edit)
+        {
             let key = msg.wParam as u16;
-            let in_edit = msg.hwnd == edit;
+            let in_edit = msg.hwnd == edit || msg.hwnd == size_edit;
             let ctrl_n = key == u16::from(b'N') && ctrl_down();
             let digit =
-                !in_edit && !ctrl_down() && (u16::from(b'1')..=u16::from(b'4')).contains(&key);
+                !in_edit && !ctrl_down() && (u16::from(b'1')..=u16::from(b'5')).contains(&key);
             let ours = key == VK_RETURN
                 || key == VK_ESCAPE
                 || ctrl_n
                 || digit
                 || (key == VK_TAB && ctrl_down())
                 || (!in_edit
-                    && (key == VK_UP || key == VK_DOWN || key == VK_PRIOR || key == VK_NEXT));
+                    && (key == VK_UP
+                        || key == VK_DOWN
+                        || key == VK_PRIOR
+                        || key == VK_NEXT
+                        || key == VK_DELETE));
             if ours {
-                let code = if key == VK_RETURN && in_edit {
+                let code = if key == VK_RETURN && msg.hwnd == edit {
                     KEY_EDIT_ENTER
+                } else if key == VK_RETURN && msg.hwnd == size_edit {
+                    KEY_SIZE_ENTER
                 } else if ctrl_n {
                     KEY_NEW_PROFILE
                 } else {
@@ -675,6 +727,34 @@ fn create_edit(parent: HWND, font: HFONT, scale: f32) -> HWND {
     }
 }
 
+/// The custom window size box (Settings / display), digits left-to-right.
+fn create_size_edit(parent: HWND, font: HFONT, scale: f32) -> HWND {
+    let r = layout::CUSTOM_BOX.inset(8);
+    let class = wide("EDIT");
+    // SAFETY: child control creation; strings live across the call.
+    unsafe {
+        let edit = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_TABSTOP | ES_CENTER | ES_AUTOHSCROLL,
+            px(r.x, scale),
+            px(r.y + 1, scale),
+            px(r.w, scale),
+            px(r.h - 2, scale),
+            parent,
+            std::ptr::null_mut(),
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null(),
+        );
+        if !edit.is_null() {
+            SendMessageW(edit, WM_SETFONT, font as WPARAM, 1);
+            SendMessageW(edit, EM_LIMITTEXT, 16, 0);
+        }
+        edit
+    }
+}
+
 fn set_text(hwnd: HWND, text: &str) {
     if hwnd.is_null() {
         return;
@@ -682,6 +762,16 @@ fn set_text(hwnd: HWND, text: &str) {
     let w = wide(text);
     // SAFETY: hwnd is our edit control; w is NUL-terminated.
     unsafe { SetWindowTextW(hwnd, w.as_ptr()) };
+}
+
+fn get_raw_text(hwnd: HWND) -> String {
+    if hwnd.is_null() {
+        return String::new();
+    }
+    let mut buf = [0u16; 64];
+    // SAFETY: buf is writable for its length.
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
 fn get_text(hwnd: HWND) -> String {
@@ -825,6 +915,55 @@ fn lerp(a: i32, b: i32, t: f32) -> i32 {
     (a as f32 + (b - a) as f32 * t).round() as i32
 }
 
+/// A line `w` pixels thick from (x0, y0) to (x1, y1).
+fn thick_line(
+    img: &mut Image,
+    (x0, y0): (f32, f32),
+    (x1, y1): (f32, f32),
+    w: i32,
+    rgb: u32,
+    alpha: u32,
+) {
+    let steps = ((x1 - x0).abs().max((y1 - y0).abs()) * 2.0).ceil().max(1.0) as i32;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = (x0 + (x1 - x0) * t - w as f32 / 2.0).round() as i32;
+        let y = (y0 + (y1 - y0) * t - w as f32 / 2.0).round() as i32;
+        art::fill_rect(img, Rect::new(x, y, w, w), rgb, alpha);
+    }
+}
+
+/// A check mark inside the box `b`.
+fn tick(img: &mut Image, b: Rect, rgb: u32) {
+    let (x, y, w, h) = (b.x as f32, b.y as f32, b.w as f32, b.h as f32);
+    thick_line(
+        img,
+        (x + w * 0.24, y + h * 0.52),
+        (x + w * 0.43, y + h * 0.72),
+        3,
+        rgb,
+        255,
+    );
+    thick_line(
+        img,
+        (x + w * 0.43, y + h * 0.72),
+        (x + w * 0.78, y + h * 0.3),
+        3,
+        rgb,
+        255,
+    );
+}
+
+/// A small trash can centred in `r`.
+fn trash_icon(img: &mut Image, r: Rect, rgb: u32, alpha: u32) {
+    let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+    art::fill_rect(img, Rect::new(cx - 3, cy - 9, 6, 2), rgb, alpha);
+    art::fill_round_rect(img, Rect::new(cx - 8, cy - 7, 16, 3), 1, rgb, alpha);
+    art::stroke_round_rect(img, Rect::new(cx - 6, cy - 3, 12, 12), 2, 2, rgb, alpha);
+    art::fill_rect(img, Rect::new(cx - 2, cy, 1, 6), rgb, alpha);
+    art::fill_rect(img, Rect::new(cx + 1, cy, 1, 6), rgb, alpha);
+}
+
 /// Draws one clipped text call: `f` runs with drawing limited to `clip`.
 fn clipped(dc: HDC, clip: Rect, f: impl FnOnce()) {
     // SAFETY: SaveDC/RestoreDC bracket the clip change on our memory DC.
@@ -853,6 +992,30 @@ impl Ui {
             profiles: self.ctx.settings.profiles.len(),
             scroll: self.scroll,
             dialog: self.upd_dialog,
+            del: self.del.is_some(),
+            menu: self.menu.map(|m| m.1),
+        }
+    }
+
+    /// What the sidebar calls profile `i` (list position).
+    fn label(&self, i: usize) -> String {
+        match self.labels.get(i) {
+            Some(l) => l.clone(),
+            None => self
+                .ctx
+                .settings
+                .profiles
+                .get(i)
+                .map(|p| self.profile_name(p.id))
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The label of profile `id`.
+    fn display_name(&self, id: usize) -> String {
+        match self.ctx.settings.index_of(id) {
+            Some(i) => self.label(i),
+            None => self.profile_name(id),
         }
     }
 
@@ -919,12 +1082,153 @@ impl Ui {
             .or_else(|| self.snapshot.as_ref().and_then(|s| s.restore_key.clone()))
     }
 
-    /// Items of the current account sub-page.
-    fn items(&self) -> &[snapshot::Item] {
-        match (&self.snapshot, self.acc) {
-            (Some(s), AccSub::Heroes) => &s.heroes,
-            (Some(s), AccSub::Cards) => &s.cards,
-            _ => &[],
+    /// Tiles of the current account sub-page.
+    fn tiles(&self) -> Vec<TileInfo> {
+        let Some(s) = &self.snapshot else {
+            return Vec::new();
+        };
+        let num = |v: i64| strings::persian_number(&v.to_string());
+        match self.acc {
+            AccSub::Heroes => s
+                .heroes
+                .iter()
+                .map(|it| TileInfo {
+                    icon: it.icon.clone(),
+                    name: it
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| strings::unknown_card(it.base_id)),
+                    sub: {
+                        let p = it
+                            .power
+                            .map(|p| format!("قدرت {}", num(p)))
+                            .unwrap_or_default();
+                        if it.active {
+                            format!("{}  ·  {p}", strings::ACTIVE_HERO)
+                        } else {
+                            p
+                        }
+                    },
+                    accent: it.active,
+                    dim: false,
+                })
+                .collect(),
+            AccSub::Cards => s
+                .cards
+                .iter()
+                .map(|it| TileInfo {
+                    icon: it.icon.clone(),
+                    name: it
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| strings::unknown_card(it.base_id)),
+                    sub: strings::card_line(it.count, it.power),
+                    accent: false,
+                    dim: false,
+                })
+                .collect(),
+            AccSub::Buildings => {
+                let mut out: Vec<TileInfo> = s
+                    .buildings
+                    .iter()
+                    .map(|b| {
+                        let key = b.key.clone().unwrap_or_default();
+                        TileInfo {
+                            icon: b.icon.clone(),
+                            name: b
+                                .name
+                                .clone()
+                                .filter(|n| !n.trim().is_empty())
+                                .unwrap_or_else(|| strings::building_name(&key).to_string()),
+                            sub: strings::building_line(b.level, b.max_level, b.items, b.tribe),
+                            accent: false,
+                            dim: false,
+                        }
+                    })
+                    .collect();
+                let league_icon = s
+                    .league_id
+                    .map(|n| format!("Assets-SD/League/League ICON {n}.png"));
+                let res: [(&str, Option<String>, Option<String>); 9] = [
+                    (
+                        "gold",
+                        Some("Assets-SD/Navbar/FC-navbar-gold.png".into()),
+                        s.gold.map(num),
+                    ),
+                    (
+                        "nectar",
+                        Some("Assets-SD/Navbar/FC-navbar-nectar.png".into()),
+                        s.nectar.map(num),
+                    ),
+                    (
+                        "xp",
+                        Some("Assets-SD/BattleItems/FC-Outcome-XP.png".into()),
+                        s.xp.map(num),
+                    ),
+                    (
+                        "rank",
+                        Some("Assets-SD/BattleItems/rank.png".into()),
+                        s.rank.or(s.league_rank).map(num),
+                    ),
+                    (
+                        "power",
+                        Some("Assets-SD/Heroes/powerIcon-Small.png".into()),
+                        s.power.map(num),
+                    ),
+                    (
+                        "league",
+                        league_icon,
+                        s.league_id.map(strings::league_value),
+                    ),
+                    (
+                        "won",
+                        Some("Assets-SD/General/FC-tick.png".into()),
+                        s.won.map(num),
+                    ),
+                    (
+                        "lost",
+                        Some("Assets-SD/General/FC-death-skull.png".into()),
+                        s.lost.map(num),
+                    ),
+                    (
+                        "tribe",
+                        Some("Assets-SD/Buildings/FC-tribe.png".into()),
+                        s.tribe.clone().filter(|t| !t.trim().is_empty()),
+                    ),
+                ];
+                for (key, icon, value) in res {
+                    if let Some(v) = value {
+                        out.push(TileInfo {
+                            icon,
+                            name: strings::resource_name(key).to_string(),
+                            sub: v,
+                            accent: false,
+                            dim: false,
+                        });
+                    }
+                }
+                out
+            }
+            AccSub::Achievements => s
+                .achievement_list
+                .iter()
+                .map(|a| TileInfo {
+                    icon: a.icon.clone(),
+                    name: a
+                        .name
+                        .clone()
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| strings::achievement_fallback(a.base_id)),
+                    sub: if a.locked {
+                        strings::ACH_LOCKED.to_string()
+                    } else {
+                        strings::ACH_UNLOCKED.to_string()
+                    },
+                    accent: !a.locked,
+                    dim: a.locked,
+                })
+                .collect(),
+            AccSub::Manage => Vec::new(),
         }
     }
 
@@ -1094,6 +1398,99 @@ impl Ui {
         art::stroke_round_rect(f, av, av.w / 2, 2, 0xFFFFFF, 60);
         if self.upd_dialog {
             self.compose_update();
+        } else if self.del.is_some() {
+            self.compose_delete();
+        }
+        if self.menu.is_some() {
+            self.compose_menu();
+        }
+    }
+
+    /// Dark veil over the main area under a dialog.
+    fn veil(&mut self) {
+        art::fill_rect(
+            &mut self.frame,
+            Rect::new(
+                0,
+                layout::TITLE_H,
+                MAIN_W,
+                layout::BOTTOM_Y - layout::TITLE_H,
+            ),
+            0x04050B,
+            185,
+        );
+    }
+
+    fn compose_delete(&mut self) {
+        let Some(d) = self.del.clone() else {
+            return;
+        };
+        self.veil();
+        let r = layout::DEL_DLG;
+        {
+            let f = &mut self.frame;
+            art::shadow(f, r, 14, 120);
+            art::fill_round_rect(f, r, 14, CARD, 255);
+            art::stroke_round_rect(f, r, 14, 1, BORDER, 255);
+            art::fill_parallelogram(f, Rect::new(r.right() - 190, r.y, 150, 4), 4, RED, 255);
+            art::fill_parallelogram(f, layout::DEL_TAG, SKEW, RED, 255);
+            let w = layout::DEL_WIPE;
+            let hot = self.hover == Some(Hit::DelWipe);
+            art::fill_round_rect(
+                f,
+                w,
+                10,
+                if d.wipe {
+                    0x2A1219
+                } else if hot {
+                    CARD_HOT
+                } else {
+                    0x0E1224
+                },
+                255,
+            );
+            art::stroke_round_rect(f, w, 10, 1, if d.wipe { RED } else { BORDER }, 255);
+            let b = layout::DEL_WIPE_BOX;
+            if d.wipe {
+                art::fill_round_rect(f, b, 5, RED, 255);
+                tick(f, b, 0xFFFFFF);
+            } else {
+                art::fill_round_rect(f, b, 5, 0x0A0D1C, 255);
+                art::stroke_round_rect(f, b, 5, 2, if hot { SOFT } else { MUTED }, 255);
+            }
+        }
+        let c = layout::DEL_CONFIRM;
+        let hot = self.hot(Hit::DelConfirm);
+        art::fill_parallelogram(
+            &mut self.frame,
+            c,
+            SKEW,
+            if hot { 0xF0646A } else { RED },
+            255,
+        );
+        self.button(layout::DEL_BACKUP, Hit::DelBackup, false);
+        self.button(layout::DEL_CANCEL, Hit::DelCancel, false);
+    }
+
+    fn compose_menu(&mut self) {
+        let Some((_, y)) = self.menu else {
+            return;
+        };
+        let m = layout::menu(y);
+        let f = &mut self.frame;
+        art::shadow(f, m, 10, 140);
+        art::fill_round_rect(f, m, 10, 0x151A30, 255);
+        art::stroke_round_rect(f, m, 10, 1, 0x34406A, 255);
+        for (i, item) in MenuItem::ALL.iter().enumerate() {
+            let r = layout::menu_item(y, i);
+            if self.hover == Some(Hit::Menu(*item)) {
+                let c = if *item == MenuItem::Delete {
+                    0x3A1A22
+                } else {
+                    0x222A4A
+                };
+                art::fill_round_rect(f, r, 6, c, 255);
+            }
         }
     }
 
@@ -1206,6 +1603,21 @@ impl Ui {
             } else if hov {
                 art::fill_round_rect(&mut rows, local, 8, 0x141A30, 255);
             }
+            let trash_hot = self.hover == Some(Hit::RowDelete(i)) && !busy;
+            let menu_on = self.menu.is_some_and(|m| m.0 == p.id);
+            if menu_on && !on {
+                art::fill_round_rect(&mut rows, local, 8, 0x141A30, 255);
+            }
+            let t = layout::row_trash(local);
+            if trash_hot {
+                art::fill_round_rect(&mut rows, t, 6, 0x3A1A22, 255);
+            }
+            trash_icon(
+                &mut rows,
+                t,
+                if trash_hot { RED } else { MUTED },
+                if trash_hot || on || hov { 255 } else { 120 },
+            );
             let av = layout::row_avatar(local);
             match pics.get(&i) {
                 Some(img) => {
@@ -1347,17 +1759,17 @@ impl Ui {
             }
         }
         match self.acc {
-            AccSub::Heroes | AccSub::Cards => self.compose_grid(),
             AccSub::Manage => self.compose_manage(),
+            _ => self.compose_grid(),
         }
     }
 
     fn compose_grid(&mut self) {
         let g = layout::GRID;
-        let items: Vec<(Option<String>, bool)> = self
-            .items()
-            .iter()
-            .map(|i| (i.icon.clone(), i.active))
+        let items: Vec<(Option<String>, bool, bool)> = self
+            .tiles()
+            .into_iter()
+            .map(|t| (t.icon, t.accent, t.dim))
             .collect();
         if items.is_empty() {
             let f = &mut self.frame;
@@ -1378,13 +1790,13 @@ impl Ui {
             let src = &self.art.plain.px[(sy * self.art.plain.w + g.x) as usize..][..g.w as usize];
             tiles.px[(y * g.w) as usize..][..g.w as usize].copy_from_slice(src);
         }
-        for (i, (icon, active)) in items.iter().enumerate() {
+        for (i, (icon, active, dim)) in items.iter().enumerate() {
             let t = layout::tile(i, self.grid_scroll);
             if t.bottom() <= g.y || t.y >= g.bottom() {
                 continue;
             }
             let local = Rect::new(t.x - g.x, t.y - g.y, t.w, t.h);
-            art::fill_round_rect(&mut tiles, local, 10, CARD, 245);
+            art::fill_round_rect(&mut tiles, local, 10, CARD, if *dim { 170 } else { 245 });
             art::stroke_round_rect(
                 &mut tiles,
                 local,
@@ -1397,11 +1809,12 @@ impl Ui {
             art::fill_round_rect(&mut tiles, ib, 8, 0x0A0D1C, 255);
             let img = icon.as_deref().and_then(|rel| self.icon(rel).cloned());
             match img {
-                Some(img) => art::draw_over(
+                Some(img) => art::draw_over_alpha(
                     &mut tiles,
                     &img,
                     ib.x + (ib.w - img.w) / 2,
                     ib.y + (ib.h - img.h) / 2,
+                    if *dim { 80 } else { 255 },
                 ),
                 None => {
                     art::fill_parallelogram(
@@ -1413,7 +1826,7 @@ impl Ui {
                         } else {
                             GREEN
                         },
-                        200,
+                        if *dim { 70 } else { 200 },
                     );
                 }
             }
@@ -1489,8 +1902,81 @@ impl Ui {
         }
         match self.set {
             SetSub::General => self.compose_general(),
+            SetSub::Display => self.compose_display(),
             SetSub::Debug => self.compose_debug(),
         }
+    }
+
+    /// Mode / resolution selections of the display page.
+    fn display_selection(&self) -> (usize, usize) {
+        let s = &self.ctx.settings;
+        let mode = layout::MODES
+            .iter()
+            .position(|m| *m == s.window)
+            .unwrap_or(0);
+        let res = RESOLUTIONS
+            .iter()
+            .position(|r| *r == s.window_size)
+            .unwrap_or(RESOLUTIONS.len());
+        (mode, res)
+    }
+
+    fn display_segments(&mut self, row: Rect, hits: &[Hit], selected: usize, dim: bool) {
+        let n = hits.len();
+        let all = Rect::new(
+            layout::disp_segment(row, n - 1, n).x,
+            layout::disp_segment(row, 0, n).y,
+            layout::disp_segment(row, 0, n).right() - layout::disp_segment(row, n - 1, n).x,
+            layout::disp_segment(row, 0, n).h,
+        );
+        art::fill_parallelogram(&mut self.frame, all, SKEW, 0x080A14, 255);
+        for (i, hit) in hits.iter().enumerate() {
+            let seg = layout::disp_segment(row, i, n).inset(3);
+            let hov = self.hover == Some(*hit) && !self.busy();
+            if selected == i {
+                art::fill_parallelogram_v(
+                    &mut self.frame,
+                    seg,
+                    SKEW - 2,
+                    GREEN_TOP,
+                    GREEN_BOTTOM,
+                    if dim { 110 } else { 255 },
+                );
+            } else if hov {
+                art::fill_parallelogram(&mut self.frame, seg, SKEW - 2, 0x1E2542, 255);
+            }
+        }
+    }
+
+    fn compose_display(&mut self) {
+        let (mode, res) = self.display_selection();
+        let full = self.ctx.settings.window == WindowMode::Fullscreen;
+        for row in [layout::DISP_MODE, layout::DISP_RES, layout::DISP_CUSTOM] {
+            let f = &mut self.frame;
+            art::fill_round_rect(f, row, 12, CARD, 225);
+            art::stroke_round_rect(f, row, 12, 1, BORDER, 255);
+        }
+        let modes: Vec<Hit> = layout::MODES.iter().map(|m| Hit::Mode(*m)).collect();
+        self.display_segments(layout::DISP_MODE, &modes, mode, false);
+        let mut sizes: Vec<Hit> = (0..RESOLUTIONS.len()).map(Hit::Res).collect();
+        sizes.push(Hit::ResCustom);
+        self.display_segments(layout::DISP_RES, &sizes, res, full);
+        {
+            let f = &mut self.frame;
+            let b = layout::CUSTOM_BOX;
+            art::fill_round_rect(f, b, 8, CARD, 255);
+            art::stroke_round_rect(f, b, 8, 1, 0x34406A, 255);
+        }
+        self.button(layout::APPLY_SIZE, Hit::ApplySize, false);
+        let r = layout::REMEMBER;
+        let hot = self.hot(Hit::Remember);
+        {
+            let f = &mut self.frame;
+            art::fill_round_rect(f, r, 12, if hot { CARD_HOT } else { CARD }, 225);
+            art::stroke_round_rect(f, r, 12, 1, BORDER, 255);
+        }
+        let on = self.ctx.settings.remember_window;
+        self.switch(layout::REMEMBER_SWITCH, on, true);
     }
 
     fn segment_control(&mut self, row: Rect, hits: &[Hit], selected: usize, dim: bool) {
@@ -1520,7 +2006,7 @@ impl Ui {
         }
     }
 
-    fn general_rows(&self) -> [(Vec<Hit>, usize); 4] {
+    fn general_rows(&self) -> [(Vec<Hit>, usize); 2] {
         let s = &self.ctx.settings;
         [
             (
@@ -1537,32 +2023,17 @@ impl Ui {
                     .position(|x| *x == s.graphics)
                     .unwrap_or(0),
             ),
-            (
-                layout::WINDOWS.iter().map(|x| Hit::Window(*x)).collect(),
-                layout::WINDOWS
-                    .iter()
-                    .position(|x| *x == s.window)
-                    .unwrap_or(0),
-            ),
-            (
-                WINDOW_SCALES.iter().map(|x| Hit::Scale(*x)).collect(),
-                WINDOW_SCALES
-                    .iter()
-                    .position(|x| *x == s.window_scale)
-                    .unwrap_or(1),
-            ),
         ]
     }
 
     fn compose_general(&mut self) {
-        let dim_scale = self.ctx.settings.window == WindowMode::Fullscreen;
         let rows = self.general_rows();
         for (i, (hits, sel)) in rows.iter().enumerate() {
             let row = layout::setting_row(i);
             let f = &mut self.frame;
             art::fill_round_rect(f, row, 12, CARD, 225);
             art::stroke_round_rect(f, row, 12, 1, BORDER, 255);
-            self.segment_control(row, hits, *sel, i == 3 && dim_scale);
+            self.segment_control(row, hits, *sel, false);
         }
         self.button(layout::OPEN_LOGS, Hit::OpenLogs, false);
         let r = layout::AUTO_UPDATE;
@@ -1683,6 +2154,45 @@ impl Ui {
     // -------------------------------------------------------------- texts
 
     fn draw_texts(&self, dc: HDC) {
+        // the context menu covers whatever is under it
+        let menu = self.menu.map(|(_, y)| layout::menu(y));
+        // SAFETY: SaveDC / RestoreDC bracket the clip change on our memory DC.
+        let saved = menu.map(|m| unsafe {
+            let saved = SaveDC(dc);
+            ExcludeClipRect(dc, m.x, m.y, m.right(), m.bottom());
+            saved
+        });
+        self.draw_texts_under(dc);
+        if let Some(saved) = saved {
+            // SAFETY: as above.
+            unsafe { RestoreDC(dc, saved) };
+        }
+        if let Some((_, y)) = self.menu {
+            self.draw_menu(dc, y);
+        }
+    }
+
+    fn draw_menu(&self, dc: HDC, y: i32) {
+        let f = &self.fonts;
+        for (i, item) in MenuItem::ALL.iter().enumerate() {
+            let r = layout::menu_item(y, i);
+            let (label, color) = match item {
+                MenuItem::Rename => (strings::MENU_RENAME, TEXT),
+                MenuItem::Backup => (strings::MENU_BACKUP, TEXT),
+                MenuItem::Delete => (strings::MENU_DELETE, 0xFF9AA0),
+            };
+            gdi::text(
+                dc,
+                f.button,
+                label,
+                Rect::new(r.x + 12, r.y, r.w - 24, r.h),
+                color,
+                DT_RIGHT,
+            );
+        }
+    }
+
+    fn draw_texts_under(&self, dc: HDC) {
         let f = &self.fonts;
         let s = &self.ctx.settings;
         gdi::text(
@@ -1742,7 +2252,7 @@ impl Ui {
                     continue;
                 }
                 let on = p.id == s.selected;
-                let name = self.profile_name(p.id);
+                let name = self.label(i);
                 let av = layout::row_avatar(row);
                 if !self.has_avatar(self.avatars.get(i).and_then(|o| o.as_ref()), av.w) {
                     gdi::text(dc, f.avatar, &initial(&name, p.id), av, 0xFFFFFF, DT_CENTER);
@@ -1776,6 +2286,8 @@ impl Ui {
         );
         if self.upd_dialog {
             self.draw_update(dc);
+        } else if self.del.is_some() {
+            self.draw_delete(dc);
         } else {
             match self.tab {
                 Tab::Home => self.draw_home(dc),
@@ -1815,7 +2327,7 @@ impl Ui {
             Phase::Probing => gdi::text(dc, f.title, strings::CHECKING, pr, SOFT, DT_CENTER),
             Phase::Playing => gdi::text(dc, f.title, strings::PLAYING, pr, SOFT, DT_CENTER),
         }
-        let name = self.profile_name(s.selected);
+        let name = self.display_name(s.selected);
         let sel_avatar = self.avatar_rel(s.selected);
         if !self.has_avatar(sel_avatar.as_ref(), layout::SUMMARY_AVATAR.w) {
             gdi::text(
@@ -1837,14 +2349,16 @@ impl Ui {
             GraphicsChoice::Auto => strings::GRAPHICS_AUTO,
             GraphicsChoice::Software => strings::GRAPHICS_SAFE,
         };
+        let size = strings::resolution_fa(s.window_size.0, s.window_size.1);
         let window = match s.window {
-            WindowMode::Fullscreen => strings::WINDOW_FULL,
-            WindowMode::Windowed => strings::WINDOW_WINDOWED,
+            WindowMode::Fullscreen => strings::WINDOW_FULL.to_string(),
+            WindowMode::Windowed => format!("{} {size}", strings::WINDOW_WINDOWED),
+            WindowMode::Borderless => format!("{} {size}", strings::WINDOW_BORDERLESS),
         };
         gdi::text(
             dc,
             f.small,
-            &strings::summary(server, graphics, window),
+            &strings::summary(server, graphics, &window),
             layout::SUMMARY_LINE,
             MUTED,
             DT_RIGHT,
@@ -2024,42 +2538,46 @@ impl Ui {
         for (s, label) in [
             (AccSub::Heroes, strings::SUB_HEROES),
             (AccSub::Cards, strings::SUB_CARDS),
+            (AccSub::Buildings, strings::SUB_BUILDINGS),
+            (AccSub::Achievements, strings::SUB_ACHIEVEMENTS),
             (AccSub::Manage, strings::SUB_MANAGE),
         ] {
             let c = if self.acc == s { ON_GREEN } else { SOFT };
             gdi::text(dc, f.button, label, layout::acc_sub(s), c, DT_CENTER);
         }
         match self.acc {
-            AccSub::Heroes | AccSub::Cards => self.draw_grid(dc),
             AccSub::Manage => self.draw_manage(dc),
+            _ => self.draw_grid(dc),
         }
     }
 
     fn draw_grid(&self, dc: HDC) {
         let f = &self.fonts;
         let g = layout::GRID;
-        let heroes = self.acc == AccSub::Heroes;
         if let Some(s) = &self.snapshot {
-            let (kinds, total) = if heroes {
-                (s.heroes.len(), s.heroes.len() as i64)
-            } else {
-                (s.cards.len(), s.cards.iter().map(|c| c.count).sum())
+            let note = match self.acc {
+                AccSub::Heroes => strings::owned_count(s.heroes.len(), s.heroes.len() as i64),
+                AccSub::Cards => {
+                    strings::owned_count(s.cards.len(), s.cards.iter().map(|c| c.count).sum())
+                }
+                AccSub::Buildings => strings::buildings_count(s.buildings.len()),
+                AccSub::Achievements => {
+                    let total = s.achievement_list.len() as i64;
+                    let open = s.achievement_list.iter().filter(|a| !a.locked).count() as i64;
+                    strings::of_count(open, total)
+                }
+                AccSub::Manage => String::new(),
             };
-            gdi::text(
-                dc,
-                f.small,
-                &strings::owned_count(kinds, total),
-                layout::SUB_NOTE,
-                MUTED,
-                DT_LEFT,
-            );
+            gdi::text(dc, f.small, &note, layout::SUB_NOTE, MUTED, DT_LEFT);
         }
-        let items = self.items();
+        let items = self.tiles();
         if items.is_empty() {
-            let msg = match (&self.snapshot, heroes) {
+            let msg = match (&self.snapshot, self.acc) {
                 (None, _) => strings::EMPTY_NOT_SYNCED,
-                (Some(_), true) => strings::EMPTY_HEROES,
-                (Some(_), false) => strings::EMPTY_CARDS,
+                (Some(_), AccSub::Heroes) => strings::EMPTY_HEROES,
+                (Some(_), AccSub::Buildings) => strings::EMPTY_BUILDINGS,
+                (Some(_), AccSub::Achievements) => strings::EMPTY_ACHIEVEMENTS,
+                (Some(_), _) => strings::EMPTY_CARDS,
             };
             gdi::paragraph(
                 dc,
@@ -2077,27 +2595,26 @@ impl Ui {
                 if t.bottom() <= g.y || t.y >= g.bottom() {
                     continue;
                 }
-                let name = it
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| strings::unknown_card(it.base_id));
-                gdi::text(dc, f.title, &name, layout::tile_name(t), TEXT, DT_RIGHT);
-                let mut sub = if heroes {
-                    it.power
-                        .map(|p| format!("قدرت {}", strings::persian_number(&p.to_string())))
-                        .unwrap_or_default()
-                } else {
-                    strings::card_line(it.count, it.power)
-                };
-                if it.active {
-                    sub = format!("{}  ·  {}", strings::ACTIVE_HERO, sub);
-                }
+                gdi::text(
+                    dc,
+                    f.title,
+                    &it.name,
+                    layout::tile_name(t),
+                    if it.dim { MUTED } else { TEXT },
+                    DT_RIGHT,
+                );
                 gdi::text(
                     dc,
                     f.small,
-                    &sub,
+                    &it.sub,
                     layout::tile_sub(t),
-                    if it.active { GREEN } else { MUTED },
+                    if it.accent {
+                        GREEN
+                    } else if it.dim {
+                        DIM
+                    } else {
+                        MUTED
+                    },
                     DT_RIGHT,
                 );
             }
@@ -2237,6 +2754,7 @@ impl Ui {
         );
         for (s, label) in [
             (SetSub::General, strings::SET_GENERAL),
+            (SetSub::Display, strings::SET_DISPLAY),
             (SetSub::Debug, strings::SET_DEBUG),
         ] {
             let c = if self.set == s { ON_GREEN } else { SOFT };
@@ -2244,13 +2762,206 @@ impl Ui {
         }
         match self.set {
             SetSub::General => self.draw_general(dc),
+            SetSub::Display => self.draw_display(dc),
             SetSub::Debug => self.draw_debug(dc),
         }
     }
 
+    fn draw_display(&self, dc: HDC) {
+        let f = &self.fonts;
+        let (mode, res) = self.display_selection();
+        let full = self.ctx.settings.window == WindowMode::Fullscreen;
+        let rows: [(Rect, &str, &str, Vec<String>, usize); 2] = [
+            (
+                layout::DISP_MODE,
+                strings::SET_WINDOW,
+                strings::SET_WINDOW_SUB,
+                layout::MODES
+                    .iter()
+                    .map(|m| {
+                        match m {
+                            WindowMode::Windowed => strings::WINDOW_WINDOWED,
+                            WindowMode::Borderless => strings::WINDOW_BORDERLESS,
+                            WindowMode::Fullscreen => strings::WINDOW_FULL,
+                        }
+                        .to_string()
+                    })
+                    .collect(),
+                mode,
+            ),
+            (
+                layout::DISP_RES,
+                strings::SET_SCALE,
+                strings::SET_SCALE_SUB,
+                RESOLUTIONS
+                    .iter()
+                    .map(|(w, h)| strings::resolution_fa(*w, *h))
+                    .chain(std::iter::once(strings::RES_CUSTOM.to_string()))
+                    .collect(),
+                res,
+            ),
+        ];
+        for (row, label, sub, options, sel) in rows.iter() {
+            gdi::text(dc, f.title, label, layout::disp_label(*row), TEXT, DT_RIGHT);
+            gdi::text(dc, f.small, sub, layout::disp_sub(*row), MUTED, DT_RIGHT);
+            for (j, o) in options.iter().enumerate() {
+                let dim = full && row.y == layout::DISP_RES.y;
+                let c = if *sel == j {
+                    ON_GREEN
+                } else if dim {
+                    DIM
+                } else {
+                    SOFT
+                };
+                gdi::text(
+                    dc,
+                    f.button,
+                    o,
+                    layout::disp_segment(*row, j, options.len()),
+                    c,
+                    DT_CENTER,
+                );
+            }
+        }
+        let c = layout::DISP_CUSTOM;
+        let text_l = layout::CUSTOM_BOX.right() + 16;
+        gdi::text(
+            dc,
+            f.title,
+            strings::SET_CUSTOM,
+            Rect::new(text_l, c.y + 8, c.right() - 16 - text_l, 26),
+            TEXT,
+            DT_RIGHT,
+        );
+        gdi::text(
+            dc,
+            f.small,
+            strings::SET_CUSTOM_SUB,
+            Rect::new(text_l, c.y + 34, c.right() - 16 - text_l, 20),
+            MUTED,
+            DT_RIGHT,
+        );
+        gdi::text(
+            dc,
+            f.button,
+            strings::APPLY,
+            layout::APPLY_SIZE,
+            TEXT,
+            DT_CENTER,
+        );
+        let r = layout::REMEMBER;
+        let rl = layout::REMEMBER_SWITCH.right() + 20;
+        gdi::text(
+            dc,
+            f.title,
+            strings::SET_REMEMBER,
+            Rect::new(rl, r.y + 6, r.right() - 16 - rl, 26),
+            TEXT,
+            DT_RIGHT,
+        );
+        gdi::text(
+            dc,
+            f.small,
+            strings::SET_REMEMBER_SUB,
+            Rect::new(rl, r.y + 32, r.right() - 16 - rl, 22),
+            MUTED,
+            DT_RIGHT,
+        );
+        gdi::paragraph(
+            dc,
+            f.small,
+            strings::DISP_NOTE,
+            layout::DISP_NOTE,
+            DIM,
+            DT_RIGHT,
+        );
+    }
+
+    fn draw_delete(&self, dc: HDC) {
+        let Some(d) = &self.del else {
+            return;
+        };
+        let f = &self.fonts;
+        gdi::text(
+            dc,
+            f.brand,
+            strings::TAG_DELETE,
+            layout::DEL_TAG,
+            0xFFFFFF,
+            DT_CENTER,
+        );
+        gdi::text(
+            dc,
+            f.h1,
+            &strings::delete_title(&d.name),
+            layout::DEL_TITLE,
+            TEXT,
+            DT_RIGHT,
+        );
+        let mut text = strings::delete_text(&d.name, d.has_code);
+        if d.last {
+            text = format!("{text}\n{}", strings::DEL_LAST);
+        }
+        gdi::paragraph(dc, f.body, &text, layout::DEL_TEXT, SOFT, DT_RIGHT);
+        let w = layout::DEL_WIPE;
+        let lr = layout::DEL_WIPE_BOX.x - 12;
+        gdi::text(
+            dc,
+            f.title,
+            strings::DEL_WIPE,
+            Rect::new(w.x + 14, w.y + 2, lr - w.x - 14, 24),
+            if d.wipe { 0xFF9AA0 } else { TEXT },
+            DT_RIGHT,
+        );
+        gdi::text(
+            dc,
+            f.small,
+            strings::DEL_WIPE_SUB,
+            Rect::new(w.x + 14, w.y + 24, lr - w.x - 14, 20),
+            MUTED,
+            DT_RIGHT,
+        );
+        gdi::paragraph(
+            dc,
+            f.small,
+            if d.wipe {
+                strings::DEL_WIPE_NOTE
+            } else {
+                strings::DEL_KEEP_NOTE
+            },
+            layout::DEL_NOTE,
+            if d.wipe { GOLD } else { MUTED },
+            DT_RIGHT,
+        );
+        gdi::text(
+            dc,
+            f.button,
+            strings::BTN_DELETE,
+            layout::DEL_CONFIRM,
+            0xFFFFFF,
+            DT_CENTER,
+        );
+        gdi::text(
+            dc,
+            f.button,
+            strings::DEL_BACKUP_FIRST,
+            layout::DEL_BACKUP,
+            TEXT,
+            DT_CENTER,
+        );
+        gdi::text(
+            dc,
+            f.button,
+            strings::BTN_CANCEL,
+            layout::DEL_CANCEL,
+            TEXT,
+            DT_CENTER,
+        );
+    }
+
     fn draw_general(&self, dc: HDC) {
         let f = &self.fonts;
-        let rows: [(&str, &str, Vec<String>); 4] = [
+        let rows: [(&str, &str, Vec<String>); 2] = [
             (
                 strings::SET_SERVER,
                 strings::SET_SERVER_SUB,
@@ -2264,19 +2975,6 @@ impl Ui {
                 strings::SET_GRAPHICS,
                 strings::SET_GRAPHICS_SUB,
                 vec![strings::GRAPHICS_AUTO.into(), strings::GRAPHICS_SAFE.into()],
-            ),
-            (
-                strings::SET_WINDOW,
-                strings::SET_WINDOW_SUB,
-                vec![strings::WINDOW_FULL.into(), strings::WINDOW_WINDOWED.into()],
-            ),
-            (
-                strings::SET_SCALE,
-                strings::SET_SCALE_SUB,
-                WINDOW_SCALES
-                    .iter()
-                    .map(|p| format!("{}٪", strings::persian_digits(*p as usize)))
-                    .collect(),
             ),
         ];
         let sel = self.general_rows();
@@ -2809,6 +3507,8 @@ impl Ui {
         let mut selected_snapshot = None;
         let mut subtitles = Vec::with_capacity(s.profiles.len());
         let mut avatars = Vec::with_capacity(s.profiles.len());
+        let mut labels = Vec::with_capacity(s.profiles.len());
+        let mut label_log = Vec::new();
         let mut changed_avatars = Vec::new();
         for p in &s.profiles {
             let acc = account::read_account(&account::read_game_info(&s.game_info_file(p.id)));
@@ -2818,7 +3518,29 @@ impl Ui {
                 changed_avatars.push((p.id, snap.as_ref().and_then(|sn| sn.avatar_id), av.clone()));
             }
             avatars.push(av);
+            // the in-game name, unless the player named the profile
+            let custom = !p.name.trim().is_empty() && !strings::is_default_profile_name(&p.name);
+            let game_name = snap
+                .as_ref()
+                .and_then(|sn| sn.player_name().or(sn.temporary_name()))
+                .map(str::to_string);
+            let (label, source) = match (&game_name, custom) {
+                (_, true) => (p.name.clone(), "custom label".to_string()),
+                (Some(n), false) => (n.clone(), format!("in-game name '{n}'")),
+                (None, false) if p.name.trim().is_empty() => {
+                    (strings::profile_title(p.id), "default".to_string())
+                }
+                (None, false) => (p.name.clone(), "default".to_string()),
+            };
+            if self.label_logged.get(&p.id) != Some(&source) {
+                label_log.push((p.id, source));
+            }
+            labels.push(label);
             let sub = match &snap {
+                Some(sn) if !custom && game_name.is_some() => match sn.level {
+                    Some(l) => strings::level_value(Some(l)),
+                    None => strings::PROFILE_SUB_PLAYED.to_string(),
+                },
                 Some(sn) => match (sn.player_name(), sn.level) {
                     (Some(n), Some(l)) => format!("{n}  ·  {}", strings::level_value(Some(l))),
                     (Some(n), None) => n.to_string(),
@@ -2844,6 +3566,11 @@ impl Ui {
         }
         self.subtitles = subtitles;
         self.avatars = avatars;
+        self.labels = labels;
+        for (id, source) in label_log {
+            logf!("sidebar: profile {id} shown by {source}");
+            self.label_logged.insert(id, source);
+        }
         for (id, avatar_id, rel) in changed_avatars {
             if rel.is_some() || self.avatar_logged.contains_key(&id) {
                 let found = rel.as_ref().is_some_and(|r| {
@@ -2877,7 +3604,7 @@ impl Ui {
     fn clamp_scroll(&mut self) {
         let n = self.ctx.settings.profiles.len();
         self.scroll = self.scroll.clamp(0, layout::max_scroll(n));
-        let items = self.items().len();
+        let items = self.tiles().len();
         self.grid_scroll = self.grid_scroll.clamp(0, layout::grid_max_scroll(items));
     }
 
@@ -2893,13 +3620,187 @@ impl Ui {
     fn sync_edit(&mut self) {
         let name = self.profile_name(self.ctx.settings.selected);
         set_text(self.edit, &name);
-        let show = if self.tab == Tab::Account && self.acc == AccSub::Manage && !self.upd_dialog {
+        let covered = self.upd_dialog || self.del.is_some() || self.menu.is_some();
+        let show = if self.tab == Tab::Account && self.acc == AccSub::Manage && !covered {
             SW_SHOW
         } else {
             SW_HIDE
         };
         // SAFETY: our edit control.
         unsafe { ShowWindow(self.edit, show) };
+        self.sync_size_edit(false);
+    }
+
+    /// Shows the custom size box on the display page; `reset` puts the
+    /// saved size back into it.
+    fn sync_size_edit(&mut self, reset: bool) {
+        let covered = self.upd_dialog || self.del.is_some() || self.menu.is_some();
+        let show = self.tab == Tab::Settings && self.set == SetSub::Display && !covered;
+        // SAFETY: plain query / show on our edit control.
+        let visible = unsafe { IsWindowVisible(self.size_edit) } != 0;
+        if reset || (show && !visible) {
+            let (w, h) = self.ctx.settings.window_size;
+            set_text(self.size_edit, &strings::resolution_fa(w, h));
+        }
+        if show != visible {
+            // SAFETY: our edit control.
+            unsafe { ShowWindow(self.size_edit, if show { SW_SHOW } else { SW_HIDE }) };
+        }
+        // a hidden box must not keep the keyboard
+        // SAFETY: plain focus query / set on our own windows.
+        if !show && unsafe { GetFocus() } == self.size_edit {
+            unsafe { SetFocus(self.hwnd) };
+        }
+    }
+
+    fn set_set(&mut self, s: SetSub) {
+        if self.set != s {
+            self.set = s;
+            logf!("settings page {s:?}");
+        }
+        self.sync_size_edit(false);
+        self.invalidate();
+    }
+
+    /// The custom size typed in the box.
+    fn apply_size(&mut self) {
+        let typed = get_raw_text(self.size_edit);
+        match settings::parse_size(&typed) {
+            Some(size) => {
+                match self.ctx.settings.save_size(size) {
+                    Ok(()) => {
+                        logf!("window size {}x{} (typed)", size.0, size.1);
+                        self.flash(strings::SIZE_SAVED);
+                    }
+                    Err(e) => logf!("saving window size: {e}"),
+                }
+                self.sync_size_edit(true);
+            }
+            None => {
+                logf!("window size not understood: {typed:?}");
+                self.flash(strings::SIZE_BAD);
+            }
+        }
+        self.invalidate();
+    }
+
+    /// Opens the delete dialog of profile `id`.
+    fn open_delete(&mut self, id: usize) {
+        if !self.ctx.settings.exists(id) {
+            return;
+        }
+        let acc = account::read_account(&account::read_game_info(
+            &self.ctx.settings.game_info_file(id),
+        ));
+        let has_code = acc.restore_key.is_some()
+            || acc
+                .folder
+                .as_deref()
+                .and_then(snapshot::read)
+                .is_some_and(|s| s.restore_key.is_some());
+        self.menu = None;
+        self.del = Some(DelDialog {
+            id,
+            name: self.display_name(id),
+            wipe: false,
+            has_code,
+            last: self.ctx.settings.profiles.len() <= 1,
+        });
+        logf!("delete dialog: profile {id}");
+        self.naming = false;
+        // SAFETY: our window.
+        unsafe { SetFocus(self.hwnd) };
+        self.sync_edit();
+        self.invalidate();
+    }
+
+    fn close_overlays(&mut self) {
+        if self.del.take().is_some() {
+            logf!("delete dialog closed");
+        }
+        self.menu = None;
+        self.sync_edit();
+        self.invalidate();
+    }
+
+    fn confirm_delete(&mut self) -> Vec<Deferred> {
+        let Some(d) = self.del.take() else {
+            return Vec::new();
+        };
+        let fresh = strings::profile_title(1);
+        let r = self.ctx.settings.delete_profile(d.id, d.wipe, &fresh);
+        let out = match r {
+            Ok(done) => {
+                logf!(
+                    "profile {} deleted ({}; {} save item(s) removed)",
+                    d.id,
+                    if d.wipe {
+                        "save wiped"
+                    } else {
+                        "game data kept"
+                    },
+                    done.wiped.len()
+                );
+                for p in &done.wiped {
+                    logf!("  removed {}", p.display());
+                }
+                if let Some(id) = done.created {
+                    logf!("last profile deleted: fresh profile {id} created");
+                }
+                self.flash(&strings::deleted(&d.name));
+                Vec::new()
+            }
+            Err(e) => {
+                logf!("deleting profile {}: {e}", d.id);
+                vec![Deferred::Alert(
+                    alert::Kind::Error,
+                    strings::internal_error(&e.to_string()),
+                )]
+            }
+        };
+        let sel = self.ctx.settings.selected;
+        self.select(sel);
+        out
+    }
+
+    /// Backup of profile `id` (any profile, not only the selected one).
+    fn backup_of(&self, id: usize) -> Vec<Deferred> {
+        let acc = account::read_account(&account::read_game_info(
+            &self.ctx.settings.game_info_file(id),
+        ));
+        let name = self.display_name(id);
+        match acc.folder.filter(|p| p.is_dir()) {
+            Some(folder) => vec![Deferred::Backup(id, name, folder)],
+            None => vec![Deferred::Alert(
+                alert::Kind::Info,
+                strings::BACKUP_NOTHING.into(),
+            )],
+        }
+    }
+
+    /// Context menu of profile row `i`.
+    fn open_menu(&mut self, i: usize) {
+        let Some(id) = self.ctx.settings.profiles.get(i).map(|p| p.id) else {
+            return;
+        };
+        let row = layout::profile_row(i, self.scroll);
+        self.menu = Some((id, row.y));
+        logf!("context menu: profile {id}");
+        self.sync_edit();
+        self.invalidate();
+    }
+
+    /// Selects profile `id` and puts the cursor in its name box.
+    fn start_naming(&mut self, id: usize) {
+        self.tab = Tab::Account;
+        self.acc = AccSub::Manage;
+        self.select(id);
+        self.naming = true;
+        // SAFETY: our edit control.
+        unsafe {
+            SetFocus(self.edit);
+            SendMessageW(self.edit, 0x00B1 /* EM_SETSEL */, 0, -1);
+        }
     }
 
     fn naming_visible(&self) -> bool {
@@ -2933,6 +3834,7 @@ impl Ui {
             }
             self.refresh_accounts();
             self.sync_edit();
+            self.sync_size_edit(true);
         }
     }
 
@@ -2981,6 +3883,11 @@ impl Ui {
     }
 
     fn action(&mut self, hit: Hit) -> Vec<Deferred> {
+        // keys go back to the window after a click anywhere but the size box
+        // SAFETY: plain focus query / set on our own windows.
+        if hit != Hit::ResCustom && unsafe { GetFocus() } == self.size_edit {
+            unsafe { SetFocus(self.hwnd) };
+        }
         match hit {
             Hit::Close => return vec![Deferred::Close],
             Hit::Minimize => {
@@ -2997,8 +3904,7 @@ impl Ui {
                 return Vec::new();
             }
             Hit::SetSub(s) => {
-                self.set = s;
-                self.invalidate();
+                self.set_set(s);
                 return Vec::new();
             }
             Hit::CopyCode => {
@@ -3055,15 +3961,7 @@ impl Ui {
                             "profile {id} created ({} profiles)",
                             self.ctx.settings.profiles.len()
                         );
-                        self.tab = Tab::Account;
-                        self.acc = AccSub::Manage;
-                        self.select(id);
-                        self.naming = true;
-                        // SAFETY: our edit control.
-                        unsafe {
-                            SetFocus(self.edit);
-                            SendMessageW(self.edit, 0x00B1 /* EM_SETSEL */, 0, -1);
-                        }
+                        self.start_naming(id);
                     }
                     Err(e) => {
                         logf!("creating a profile: {e}");
@@ -3084,15 +3982,62 @@ impl Ui {
                     logf!("saving graphics choice: {e}");
                 }
             }
-            Hit::Window(mode) => {
-                let scale = self.ctx.settings.window_scale;
-                if let Err(e) = self.ctx.settings.save_window(mode, scale) {
-                    logf!("saving window mode: {e}");
+            Hit::Mode(mode) => match self.ctx.settings.save_window(mode) {
+                Ok(()) => logf!("window mode {}", mode.as_str()),
+                Err(e) => logf!("saving window mode: {e}"),
+            },
+            Hit::Res(i) => {
+                if let Some(size) = RESOLUTIONS.get(i).copied() {
+                    match self.ctx.settings.save_size(size) {
+                        Ok(()) => logf!("window size {}x{}", size.0, size.1),
+                        Err(e) => logf!("saving window size: {e}"),
+                    }
+                    self.sync_size_edit(true);
                 }
             }
-            Hit::Scale(scale) => {
-                if let Err(e) = self.ctx.settings.save_window(WindowMode::Windowed, scale) {
-                    logf!("saving window size: {e}");
+            Hit::ResCustom => {
+                // SAFETY: our edit control.
+                unsafe {
+                    SetFocus(self.size_edit);
+                    SendMessageW(self.size_edit, 0x00B1 /* EM_SETSEL */, 0, -1);
+                }
+            }
+            Hit::ApplySize => self.apply_size(),
+            Hit::Remember => {
+                let on = !self.ctx.settings.remember_window;
+                match self.ctx.settings.save_remember(on) {
+                    Ok(()) => logf!("remember window place: {on}"),
+                    Err(e) => logf!("saving window setting: {e}"),
+                }
+            }
+            Hit::RowDelete(i) => {
+                if let Some(id) = self.ctx.settings.profiles.get(i).map(|p| p.id) {
+                    self.open_delete(id);
+                }
+            }
+            Hit::Menu(item) => {
+                let Some((id, _)) = self.menu.take() else {
+                    return Vec::new();
+                };
+                self.sync_edit();
+                logf!("context menu: {item:?} profile {id}");
+                match item {
+                    MenuItem::Rename => self.start_naming(id),
+                    MenuItem::Backup => return self.backup_of(id),
+                    MenuItem::Delete => self.open_delete(id),
+                }
+            }
+            Hit::DelConfirm => return self.confirm_delete(),
+            Hit::DelCancel => self.close_overlays(),
+            Hit::DelWipe => {
+                if let Some(d) = self.del.as_mut() {
+                    d.wipe = !d.wipe;
+                    logf!("delete dialog: wipe save {}", d.wipe);
+                }
+            }
+            Hit::DelBackup => {
+                if let Some(id) = self.del.as_ref().map(|d| d.id) {
+                    return self.backup_of(id);
                 }
             }
             Hit::DebugMaster => {
@@ -3133,28 +4078,9 @@ impl Ui {
                     shell::open(&p);
                 }
             }
-            Hit::Backup => {
-                let id = self.ctx.settings.selected;
-                let name = self.profile_name(id);
-                return match self.account.folder.clone().filter(|p| p.is_dir()) {
-                    Some(folder) => vec![Deferred::Backup(id, name, folder)],
-                    None => vec![Deferred::Alert(
-                        alert::Kind::Info,
-                        strings::BACKUP_NOTHING.into(),
-                    )],
-                };
-            }
+            Hit::Backup => return self.backup_of(self.ctx.settings.selected),
             Hit::Restore => return vec![Deferred::Restore],
-            Hit::Delete => {
-                if self.ctx.settings.profiles.len() <= 1 {
-                    return vec![Deferred::Alert(
-                        alert::Kind::Info,
-                        strings::LAST_PROFILE.into(),
-                    )];
-                }
-                let id = self.ctx.settings.selected;
-                return vec![Deferred::ConfirmDelete(id, self.profile_name(id))];
-            }
+            Hit::Delete => self.open_delete(self.ctx.settings.selected),
             Hit::Play => return self.start(),
             _ => {}
         }
@@ -3290,10 +4216,25 @@ impl Ui {
         unsafe { ShowWindow(self.hwnd, SW_HIDE) };
         let hwnd = self.hwnd as isize;
         let log_dir = self.ctx.log_dir.display().to_string();
-        let mode = self.ctx.settings.window;
-        let scale = self.ctx.settings.window_scale;
+        let s = &self.ctx.settings;
+        let place = engine::Placement {
+            mode: s.window,
+            size: s.window_size,
+            saved: s.window_rect.filter(|_| s.remember_window),
+        };
+        logf!(
+            "game window: {} {}x{} remember {} ({})",
+            place.mode.as_str(),
+            place.size.0,
+            place.size.1,
+            s.remember_window,
+            match place.saved {
+                Some(r) => format!("client {}x{} at {},{}", r.w, r.h, r.x, r.y),
+                None => "centred".into(),
+            }
+        );
         std::thread::spawn(move || {
-            let outcome = engine::supervise(child, mode, scale, || {
+            let outcome = engine::supervise(child, place, || {
                 alert::warning(std::ptr::null_mut(), &strings::game_hung(&log_dir))
             });
             post_box(hwnd as HWND, WM_GAME_ENDED, Box::new(outcome));
@@ -3305,9 +4246,25 @@ impl Ui {
         self.set_busy(Phase::Idle);
         self.set_status(strings::STATUS_ENDED);
         if o.window != self.ctx.settings.window {
-            let scale = self.ctx.settings.window_scale;
-            if let Err(e) = self.ctx.settings.save_window(o.window, scale) {
-                logf!("saving window mode: {e}");
+            // F11 is for this session; the chosen mode stays
+            logf!(
+                "session ended in {} (chosen: {})",
+                o.window.as_str(),
+                self.ctx.settings.window.as_str()
+            );
+        }
+        if self.ctx.settings.remember_window {
+            if let Some(r) = o.rect {
+                match self.ctx.settings.save_rect(Some(r)) {
+                    Ok(()) => logf!(
+                        "window place remembered: client {}x{} at {},{}",
+                        r.w,
+                        r.h,
+                        r.x,
+                        r.y
+                    ),
+                    Err(e) => logf!("saving window place: {e}"),
+                }
             }
         }
         if self.debug.enabled && !self.debug.log_to_file {
@@ -3604,7 +4561,7 @@ impl Ui {
             let n = self.ctx.settings.profiles.len();
             self.scroll = (self.scroll + dy).clamp(0, layout::max_scroll(n));
         } else if self.tab == Tab::Account && self.acc != AccSub::Manage {
-            let n = self.items().len();
+            let n = self.tiles().len();
             self.grid_scroll = (self.grid_scroll + dy).clamp(0, layout::grid_max_scroll(n));
         }
         self.hover = self.hit_at(x, y);
@@ -3625,7 +4582,30 @@ impl Ui {
                 _ => Vec::new(),
             };
         }
+        if self.del.is_some() {
+            return match key {
+                k if k == VK_RETURN => self.action(Hit::DelConfirm),
+                k if k == VK_ESCAPE => self.action(Hit::DelCancel),
+                _ => Vec::new(),
+            };
+        }
+        if self.menu.is_some() {
+            self.close_overlays();
+            if key == VK_ESCAPE {
+                return Vec::new();
+            }
+        }
         match key {
+            KEY_SIZE_ENTER => {
+                self.apply_size();
+                Vec::new()
+            }
+            k if k == VK_DELETE => {
+                if self.phase == Phase::Idle {
+                    self.open_delete(self.ctx.settings.selected);
+                }
+                Vec::new()
+            }
             KEY_EDIT_ENTER => {
                 self.naming = false;
                 self.save_name();
@@ -3654,7 +4634,7 @@ impl Ui {
                 self.set_tab(self.tab.next());
                 Vec::new()
             }
-            k if (u16::from(b'1')..=u16::from(b'4')).contains(&k) => {
+            k if (u16::from(b'1')..=u16::from(b'5')).contains(&k) => {
                 let i = (k - u16::from(b'1')) as usize;
                 match self.tab {
                     Tab::Account => {
@@ -3664,8 +4644,7 @@ impl Ui {
                     }
                     Tab::Settings => {
                         if let Some(s) = SetSub::ALL.get(i) {
-                            self.set = *s;
-                            self.invalidate();
+                            self.set_set(*s);
                         }
                     }
                     _ => {}
@@ -3788,29 +4767,6 @@ fn run_deferred(hwnd: HWND, list: Vec<Deferred>) {
                 })
                 .unwrap_or_default();
                 run_deferred(hwnd, more);
-            }
-            Deferred::ConfirmDelete(id, name) => {
-                if alert::confirm(
-                    hwnd,
-                    &strings::confirm_delete(&name),
-                    strings::BTN_DELETE,
-                    strings::BTN_CANCEL,
-                ) {
-                    let more = with_ui(|ui| match ui.ctx.settings.delete_profile(id) {
-                        Ok(()) => {
-                            logf!("profile {id} removed from the launcher (game data kept)");
-                            let sel = ui.ctx.settings.selected;
-                            ui.select(sel);
-                            Vec::new()
-                        }
-                        Err(e) => vec![Deferred::Alert(
-                            alert::Kind::Error,
-                            strings::internal_error(&e.to_string()),
-                        )],
-                    })
-                    .unwrap_or_default();
-                    run_deferred(hwnd, more);
-                }
             }
             Deferred::Backup(id, name, folder) => {
                 let Some(path) = shell::save_file_dialog(hwnd, &backup_file_name(&name)) else {
@@ -4006,6 +4962,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = xy(lparam);
             let (x, y) = ui.to_logical(x, y);
             ui.pressed = ui.hit_at(x, y);
+            if ui.pressed.is_none() && ui.menu.is_some() {
+                // a click outside the context menu closes it
+                ui.close_overlays();
+                return 0;
+            }
             // SAFETY: our window.
             unsafe { SetCapture(hwnd) };
             ui.invalidate();
@@ -4021,6 +4982,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             ui.invalidate();
             if let Some(h) = hit.filter(|h| Some(*h) == pressed) {
                 deferred = ui.action(h);
+            }
+            0
+        }),
+        WM_RBUTTONUP => with_ui(|ui| {
+            if ui.intro.is_some() || ui.busy() || ui.upd_dialog || ui.del.is_some() {
+                return 0;
+            }
+            let (x, y) = xy(lparam);
+            let (x, y) = ui.to_logical(x, y);
+            if ui.menu.is_some() {
+                ui.close_overlays();
+            }
+            match ui.hit_at(x, y) {
+                Some(Hit::Profile(i)) | Some(Hit::RowDelete(i)) => ui.open_menu(i),
+                _ => {}
             }
             0
         }),
