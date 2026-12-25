@@ -64,6 +64,9 @@ public static class W {
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SetWindowText(IntPtr h, string s);
+  // SetWindowText cannot change a control of another process: WM_SETTEXT can (the system copies the string)
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendMessageS(IntPtr h, uint m, IntPtr w, string l);
+  public static void SetText(IntPtr h, string s) { SendMessageS(h, 0x000C, IntPtr.Zero, s); }
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc f, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   public static IntPtr ChildOfProcess(IntPtr parent, uint pid) {
@@ -416,7 +419,7 @@ function WB-Click($wb, $id, $what) {
 }
 function WB-Run($wb, $code) {
   $c = [W]::GetDlgItem($wb, 1002)
-  [void][W]::SetWindowText($c, $code)
+  [W]::SetText($c, $code)
   WB-Click $wb 1003 "run: $code"
   Start-Sleep 2
 }
@@ -517,13 +520,13 @@ function Play-Debug-Workbench {
   WB-Run $wb "timer.performWithDelay(200, loadstring([[network.request('https://' .. (_serverType == 'global' and 'global.fruitcraft.co' or 'iran.fruitcraft.ir') .. '/player/fcsmokescheduled', 'POST', function() end)]], '=game'))"
   Check (Wait-Until 10 { (Log-Lines "NET BLOCKED POST player/fcsmokescheduled").Count -gt 0 }) "read-only guard: a scheduled non-console function's write is BLOCKED (network layer, whole session)"
   $c = [W]::GetDlgItem($wb, 1002)
-  [void][W]::SetWindowText($c, "mainPla")
+  [W]::SetText($c, "mainPla")
   [void][W]::PostMessage($c, 0x0100, [IntPtr]0x09, [IntPtr]0)
   Check (Wait-Until 10 { (Log-Has "workbench: complete 'mainPla' ->") -and ([W]::Text($c) -like "mainPlayer*") }) "console: Tab completes mainPla -> mainPlayer ($([W]::Text($c)))"
-  [void][W]::SetWindowText($c, "mainPlayer.go")
+  [W]::SetText($c, "mainPlayer.go")
   [void][W]::PostMessage($c, 0x0100, [IntPtr]0x09, [IntPtr]0)
   Start-Sleep 2
-  [void][W]::SetWindowText($c, "")
+  [W]::SetText($c, "")
   [void][W]::PostMessage($c, 0x0100, [IntPtr]0x26, [IntPtr]0)   # Up: history
   Start-Sleep 1
   $hist = Join-Path $installDir "fruitcraft-console-history.txt"

@@ -2366,7 +2366,12 @@ fn paint(hwnd: HWND) {
         label(
             dc,
             fonts.2,
-            "Server side: read only",
+            // Lua eval on = the game locked the whole session read-only
+            if eval_on {
+                "Server side: read only · locked"
+            } else {
+                "Server side: read only"
+            },
             Rect::new(x4, 10, 250, 28),
             GOLD,
             DT_CENTER,
