@@ -67,6 +67,9 @@ public static class W {
   // SetWindowText cannot change a control of another process: WM_SETTEXT can (the system copies the string)
   [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendMessageS(IntPtr h, uint m, IntPtr w, string l);
   public static void SetText(IntPtr h, string s) { SendMessageS(h, 0x000C, IntPtr.Zero, s); }
+  // GetWindowText cannot read a control of another process either: WM_GETTEXT can
+  [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] public static extern IntPtr SendMessageSB(IntPtr h, uint m, IntPtr w, StringBuilder l);
+  public static string CtlText(IntPtr h) { var s = new StringBuilder(4096); SendMessageSB(h, 0x000D, (IntPtr)4096, s); return s.ToString(); }
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc f, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   public static IntPtr ChildOfProcess(IntPtr parent, uint pid) {
@@ -522,7 +525,7 @@ function Play-Debug-Workbench {
   $c = [W]::GetDlgItem($wb, 1002)
   [W]::SetText($c, "mainPla")
   [void][W]::PostMessage($c, 0x0100, [IntPtr]0x09, [IntPtr]0)
-  Check (Wait-Until 10 { (Log-Has "workbench: complete 'mainPla' ->") -and ([W]::Text($c) -like "mainPlayer*") }) "console: Tab completes mainPla -> mainPlayer ($([W]::Text($c)))"
+  Check (Wait-Until 10 { (Log-Has "workbench: complete 'mainPla' ->") -and ([W]::CtlText($c) -like "mainPlayer*") }) "console: Tab completes mainPla -> mainPlayer ($([W]::CtlText($c)))"
   [W]::SetText($c, "mainPlayer.go")
   [void][W]::PostMessage($c, 0x0100, [IntPtr]0x09, [IntPtr]0)
   Start-Sleep 2
