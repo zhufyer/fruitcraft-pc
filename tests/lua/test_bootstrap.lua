@@ -338,21 +338,31 @@ end
 --     (off until the launcher turns it on), completion, tables, read-only guard
 do
   local function fake_socket()
-    local S = { tcps = 0, sent = {}, incoming = {}, port = nil }
+    -- like LuaSocket: every socket shares its class's method table
+    local S = { tcps = 0, sent = {}, remote = {}, incoming = {}, port = nil }
+    local M = {}
+    function M:settimeout() end
+    function M:setoption() return true end
+    function M:connect(host, port)
+      self.host = host
+      if host == "127.0.0.1" then S.host, S.port = host, port end
+      return 1
+    end
+    function M:getpeername() return self.host, 1 end
+    function M:send(data, i)
+      if self.host == "127.0.0.1" then S.sent[#S.sent + 1] = data:sub(i or 1) else S.remote[#S.remote + 1] = data end
+      return #data
+    end
+    function M:receive()
+      local l = table.remove(S.incoming, 1)
+      if l then return l end
+      return nil, "timeout", ""
+    end
+    function M:close() S.closed = true end
+    local MT = { __index = M }
     S.tcp = function()
       S.tcps = S.tcps + 1
-      local c = {}
-      function c:settimeout() end
-      function c:setoption() return true end
-      function c:connect(host, port) S.host, S.port = host, port return 1 end
-      function c:send(data, i) S.sent[#S.sent + 1] = data:sub(i or 1) return #data end
-      function c:receive()
-        local l = table.remove(S.incoming, 1)
-        if l then return l end
-        return nil, "timeout", ""
-      end
-      function c:close() S.closed = true end
-      return c
+      return setmetatable({}, MT)
     end
     function S.all() return table.concat(S.sent) end
     function S.last(kind)
@@ -399,6 +409,14 @@ do
     "bridge: secrets masked in events")
 
   local function cmd(line) S.incoming[#S.incoming + 1] = line r.listeners.enterFrame({}) end
+  -- before Lua eval is on the game plays normally: its own writes and its chat socket pass
+  local n0 = #r.requests
+  network.request("https://iran.fruitcraft.ir/battle/battle", "POST", function() end)
+  check(#r.requests == n0 + 1, "guard: with eval off the game's own requests are untouched")
+  local chat = S.tcp()
+  check(chat:connect("globalchat.fruitcraft.co", 3000) == 1, "guard: with eval off the game's chat socket connects")
+  chat:send("__JSON__START__{\"m\":1}__JSON__END__")
+  check(#S.remote == 1, "guard: with eval off chat messages are sent")
   -- eval is off until the launcher turns it on
   cmd('{"t":"eval","seq":1,"code":"return 6*7"}')
   check((S.last("evalres") or ""):find('"ok":false', 1, true) and S.last("evalres"):find("off", 1, true), "eval: off by default")
@@ -424,8 +442,45 @@ do
   check(#r.requests == before, "guard: a function the console defined is blocked too")
   cmd('{"t":"eval","seq":10,"code":"network.request(\\"https://iran.fruitcraft.ir/ranking/global\\", \\"GET\\", function() end)"}')
   check(#r.requests == before + 1, "guard: read endpoints pass")
+  -- whole session: once eval is on, a game function the console scheduled
+  -- (not defined by the console) cannot write either
+  _G.fcGameBuy = function() network.request("https://iran.fruitcraft.ir/store/buygoldpack", "POST", function() end) end
+  local nd = #r.delayed
+  cmd('{"t":"eval","seq":21,"code":"timer.performWithDelay(10, fcGameBuy)"}')
+  check(#r.delayed == nd + 1 and r.delayed[#r.delayed] == _G.fcGameBuy, "guard: the console scheduled a game function")
+  r.delayed[#r.delayed]()
+  check(#r.requests == before + 1 and (S.last("blocked") or ""):find("buygoldpack", 1, true),
+    "guard: a scheduled game function's write request is BLOCKED (whole session)")
   network.request("https://iran.fruitcraft.ir/battle/battle", "POST", function() end)
-  check(#r.requests == before + 2, "guard: the game's own requests are untouched")
+  check(#r.requests == before + 1, "guard: after eval is on every write is BLOCKED until the game restarts")
+  network.request("https://iran.fruitcraft.ir/ranking/league", "POST", function() end)
+  check(#r.requests == before + 2, "guard: read endpoints still pass")
+  network.request("https://iran.fruitcraft.ir/images/avatar7.png", "GET", function() end)
+  check(#r.requests == before + 3, "guard: plain file downloads (pictures) still pass")
+  network.request("https://iran.fruitcraft.ir/store/buy.png?x=1", "GET", function() end)
+  check(#r.requests == before + 3, "guard: a query string is not a plain file")
+  check(r.log:find("server side locked read-only", 1, true) ~= nil or read(r.dir .. "/logs/fruitcraft-engine.log"):find("server side locked read-only", 1, true) ~= nil,
+    "guard: the lock is logged")
+  check((S.last("lock") or ""):find('"t":"lock"', 1, true) ~= nil, "guard: the launcher is told about the lock")
+  -- the original cannot be pulled out of the wrapper
+  cmd('{"t":"eval","seq":22,"code":"local n, v = debug.getupvalue(network.request, 1) return tostring(n) .. \\":\\" .. type(v)"}')
+  check((S.last("evalres") or ""):find('nil:nil', 1, true) ~= nil, "guard: debug.getupvalue cannot reach the original request")
+  cmd('{"t":"eval","seq":23,"code":"return debug.setupvalue(network.request, 1, print)"}')
+  check(not (S.last("evalres") or ""):find('"ret":"', 1, true) or (S.last("evalres") or ""):find('"ret":"nil"', 1, true), "guard: debug.setupvalue refused")
+  local gn = debug.getupvalue(function() return S end, 1)
+  check(gn == "S", "guard: debug.getupvalue still works on other functions")
+  -- sockets: only this machine; chat keeps its subscription but cannot publish
+  local before_remote = #S.remote
+  chat:send("__SUBSCRIBE__tribe-1__ENDSUBSCRIBE__")
+  check(#S.remote == before_remote + 1, "guard: chat subscribe still passes")
+  local okp, errp = chat:send("__JSON__START__{\"m\":2}__JSON__END__")
+  check(okp == nil and tostring(errp):find("read-only", 1, true) and #S.remote == before_remote + 1, "guard: chat publish BLOCKED")
+  local s2 = S.tcp()
+  local okc, errc = s2:connect("global.fruitcraft.co", 80)
+  check(okc == nil and tostring(errc):find("blocked", 1, true), "guard: new socket to the server BLOCKED")
+  check(s2:connect("127.0.0.1", 9) == 1, "guard: local sockets still connect")
+  cmd('{"t":"eval","seq":24,"code":"return 1+1"}')
+  check((S.last("evalres") or ""):find('"ret":"2"', 1, true) ~= nil, "guard: the bridge's own socket keeps working")
 
   -- completion
   _G.mainPlayer = setmetatable({ gold = 1, goldBuilding = {} }, { __index = { getName = function() end } })

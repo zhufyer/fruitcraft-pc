@@ -1398,6 +1398,14 @@ impl Workbench {
                 self.append_output(&s);
             }
             "evalon" => logf!("workbench: the game confirmed Lua eval on"),
+            "lock" => {
+                logf!("workbench: the game locked the server side read-only for this session");
+                self.append_output(
+                    "Server side locked read-only until the game restarts: every non-read request \
+                     (from the console, from game code it scheduled, or from the game itself) is BLOCKED.\r\n\
+                     سمت سرور تا بستن بازی فقط‌خواندنی شد.\r\n",
+                );
+            }
             "completions" if pending == Some(Pending::Complete) => {
                 let items: Vec<String> = v
                     .get("items")
@@ -2024,6 +2032,7 @@ impl Workbench {
                             devbridge::ReqKind::Write => (GOLD, 0x2B2410),
                             devbridge::ReqKind::Replay => (GREEN, 0x0C2A1B),
                             devbridge::ReqKind::Blocked => (RED, 0x2D1115),
+                            devbridge::ReqKind::File => (MUTED, CARD),
                         },
                         2 => (SOFT, CARD),
                         4 => match r.health() {

@@ -509,8 +509,13 @@ function Play-Debug-Workbench {
   WB-Run $wb "return fcSmokeValue * 2, mainPlayer and mainPlayer.level"
   Check ((Log-Lines "ok: 42,").Count -gt 0) "console: a global set from the console is read back (local modify)"
   WB-Run $wb "return Data.BaseCards and #Data.BaseCards or 'not loaded'"
-  WB-Run $wb "network.request('https://' .. (_serverType == 'global' and 'global.fruitcraft.co' or 'iran.fruitcraft.ir') .. '/player/turnthewheel', 'POST', function() end)"
-  Check (Wait-Until 10 { (Log-Lines "NET BLOCKED POST player/turnthewheel").Count -gt 0 }) "read-only guard: a non-read request from the console is BLOCKED"
+  Check (Wait-Until 10 { Log-Has "workbench: the game locked the server side read-only for this session" }) "read-only guard: eval on locks the whole game session read-only"
+  # a made-up write endpoint: even a guard failure could change nothing on the server
+  WB-Run $wb "network.request('https://' .. (_serverType == 'global' and 'global.fruitcraft.co' or 'iran.fruitcraft.ir') .. '/player/fcsmokewrite', 'POST', function() end)"
+  Check (Wait-Until 10 { (Log-Lines "NET BLOCKED POST player/fcsmokewrite").Count -gt 0 }) "read-only guard: a non-read request from the console is BLOCKED"
+  # a function that is not console code (own chunk name), scheduled from the console
+  WB-Run $wb "timer.performWithDelay(200, loadstring([[network.request('https://' .. (_serverType == 'global' and 'global.fruitcraft.co' or 'iran.fruitcraft.ir') .. '/player/fcsmokescheduled', 'POST', function() end)]], '=game'))"
+  Check (Wait-Until 10 { (Log-Lines "NET BLOCKED POST player/fcsmokescheduled").Count -gt 0 }) "read-only guard: a scheduled non-console function's write is BLOCKED (network layer, whole session)"
   $c = [W]::GetDlgItem($wb, 1002)
   [void][W]::SetWindowText($c, "mainPla")
   [void][W]::PostMessage($c, 0x0100, [IntPtr]0x09, [IntPtr]0)

@@ -125,6 +125,25 @@ pub fn endpoint(url: &str) -> String {
     }
 }
 
+/// A GET of a plain file (no query, a file extension): pictures, sounds and
+/// the language / config .json files the game downloads. Same rule as the
+/// game-side guard, which lets these through while the session is locked.
+pub fn is_plain_file(url: &str, method: &str) -> bool {
+    if !method.eq_ignore_ascii_case("GET") || url.contains('?') {
+        return false;
+    }
+    let path = url.split('#').next().unwrap_or(url);
+    let last = path.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = last.rsplit_once('.') else {
+        return false;
+    };
+    const EXT: [&str; 14] = [
+        "png", "jpg", "jpeg", "gif", "webp", "mp3", "ogg", "wav", "m4a", "ttf", "otf", "json",
+        "txt", "zip",
+    ];
+    EXT.contains(&ext.to_ascii_lowercase().as_str())
+}
+
 pub fn is_read_endpoint(ep: &str) -> bool {
     READ_ENDPOINTS.contains(&ep.to_ascii_lowercase().as_str())
 }
@@ -138,8 +157,10 @@ pub enum ReqKind {
     Write,
     /// Repeated by the workbench (read endpoints only).
     Replay,
-    /// Refused while console code ran (not on the read list).
+    /// Refused by the read-only guard (not on the read list).
     Blocked,
+    /// A plain file the game downloads (a picture, a language .json, ...).
+    File,
 }
 
 impl ReqKind {
@@ -149,6 +170,7 @@ impl ReqKind {
             ReqKind::Write => "WRITE",
             ReqKind::Replay => "REPLAY",
             ReqKind::Blocked => "BLOCKED",
+            ReqKind::File => "FILE",
         }
     }
 }
@@ -247,6 +269,8 @@ impl Requests {
                     ReqKind::Replay
                 } else if is_read_endpoint(&ep) {
                     ReqKind::Read
+                } else if is_plain_file(&url, v.get("method").str().unwrap_or("GET")) {
+                    ReqKind::File
                 } else {
                     ReqKind::Write
                 };
@@ -754,8 +778,13 @@ WHAT IT DOES
 SERVER SIDE IS READ-ONLY
   The workbench never forges or changes requests. It only repeats the
   game's own READ endpoints (player/load, rankings, catalogs, ...) as the
-  game sent them. While console code runs, any request to another endpoint
-  (battles, purchases, rewards, tribe actions, ...) is refused (BLOCKED).
+  game sent them. Once Lua eval is on, the whole game session is locked
+  read-only at the network layer until the game restarts: any request to
+  another endpoint (battles, purchases, rewards, tribe actions, ...) is
+  refused (BLOCKED), whether the console sent it, a game function it
+  scheduled with a timer or listener, or the game itself. Uploads, chat
+  publishing and new sockets to the server are refused too; pictures and
+  the read endpoints still load.
   Changing values here changes only this running copy of the game; the
   server keeps its own state.
   سمت سرور فقط‌خواندنی است: هیچ درخواست جعلی، خرید یا جایزه فرستاده نمی‌شود.
@@ -864,6 +893,14 @@ mod tests {
             "ranking/global"
         );
         assert_eq!(endpoint("http://h"), "/");
+        assert!(is_plain_file(
+            "https://h/i18n/fa-IR/BaseFruitLanguage.json",
+            "GET"
+        ));
+        assert!(is_plain_file("https://h/config.json", "get"));
+        assert!(!is_plain_file("https://h/config.json", "POST"));
+        assert!(!is_plain_file("https://h/store/buy.png?x=1", "GET"));
+        assert!(!is_plain_file("https://h/player/turnthewheel", "GET"));
         assert!(is_read_endpoint("player/load"));
         assert!(is_read_endpoint("Ranking/League"));
         for w in [
@@ -1040,5 +1077,6 @@ mod tests {
         assert!(HELP.contains("127.0.0.1"));
         assert!(HELP.contains("OFF by default"));
         assert!(HELP.contains("BLOCKED"));
+        assert!(HELP.contains("until the game restarts"));
     }
 }

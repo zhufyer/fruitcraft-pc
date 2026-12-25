@@ -54,7 +54,11 @@ impl Bridge {
                     let _ = s.shutdown(Shutdown::Both);
                     continue;
                 }
+                // no read timeout from here on: the 10 s limit was only for the
+                // hello line. Set it on the reading handle too (a cloned socket
+                // kept the timeout on Windows and dropped a quiet game after 10 s).
                 let _ = s.set_read_timeout(None);
+                let _ = reader.get_ref().get_ref().set_read_timeout(None);
                 let _ = s.set_nodelay(true);
                 if let Ok(mut g) = shared.lock() {
                     if let Some(old) = g.take() {
@@ -68,7 +72,16 @@ impl Bridge {
                     reader.get_mut().set_limit(MAX_LINE);
                     let mut line = String::new();
                     match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
+                        Ok(0) => break,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                            ) && line.is_empty() =>
+                        {
+                            continue
+                        }
+                        Err(_) => break,
                         Ok(_) => {
                             if !line.ends_with('\n') {
                                 // over MAX_LINE: drop the connection

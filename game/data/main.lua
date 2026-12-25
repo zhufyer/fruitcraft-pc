@@ -849,12 +849,22 @@ end
 -- Server side read-only: the workbench only repeats the game's own READ
 -- requests (READ_ENDPOINTS, the same list as the launcher's), unchanged.
 -- While console code runs (or a function it defined is on the stack) any
--- request to another endpoint is refused and reported as BLOCKED.
+-- request to another endpoint is refused and reported as BLOCKED. Once Lua
+-- eval is on, the guard covers the whole game process until it exits
+-- (server_lock): every non-read request is BLOCKED at the network layer
+-- whoever sends it (a game function the console scheduled with a timer, a
+-- listener it added, ...), network.upload is refused, network.download only
+-- fetches plain files, and LuaSocket connections may only reach 127.0.0.1 or
+-- (chat) subscribe/keep-alive, never publish. The wrappers hide their
+-- originals from debug.getupvalue / setupvalue.
 -- Lua eval runs in this local game process only and is off unless the
 -- launcher turned it on (debug.config lua_console = 1 or the console button).
 -- ---------------------------------------------------------------------------
 local BRIDGE
 local console_depth = 0
+local server_lock = false -- set for the rest of this process once Lua eval is on
+local GUARDED = setmetatable({}, { __mode = "k" }) -- guard functions hidden from debug.*upvalue
+local dgetinfo = debug.getinfo
 local READ_ENDPOINTS = {}
 for _, e in ipairs({ "player/load", "player/getplayerinfo", "cards/cardsjsonexport", "cards/fruitsjsonexport",
   "cards/heroitemsjsonexport", "device/constants", "error/messages", "message/systemmessages",
@@ -871,13 +881,25 @@ local function endpoint_of(url)
   return (path:match("([^/]+)/*$") or path):lower()
 end
 local function is_read(url) return READ_ENDPOINTS[endpoint_of(url)] == true end
+-- a GET of a plain file (picture, sound, ...) rather than an API endpoint
+local FILE_EXT = { png = true, jpg = true, jpeg = true, gif = true, webp = true, mp3 = true, ogg = true, wav = true,
+  m4a = true, ttf = true, otf = true, json = true, txt = true, zip = true }
+local function plain_file(url, method)
+  local m = tostring(method or "GET"):upper()
+  if m ~= "GET" then return false end
+  local s = tostring(url)
+  local path = s:match("^%a[%w+.-]*://[^/]*(/[^?#]*)") or s:match("^([^?#]*)") or s
+  if s:find("?", 1, true) then return false end
+  local ext = path:match("%.([%w]+)$")
+  return ext ~= nil and FILE_EXT[ext:lower()] == true
+end
 _G.fruitcraftIsReadRequest = is_read
 
 -- true when console code (or a function it defined) is running
 local function from_console()
   if console_depth > 0 then return true end
   for level = 2, 40 do
-    local ok, info = pcall(debug.getinfo, level, "S")
+    local ok, info = pcall(dgetinfo, level, "S")
     if not ok or not info then break end
     if info.source == "=console" then return true end
   end
@@ -931,6 +953,14 @@ local function bsend(t)
   b.out[#b.out + 1] = line
   b.queued = b.queued + #line
   bridge_flush()
+end
+
+-- turns the whole-process server lock on (Lua eval on); never turned off
+local function lock_server(why)
+  if server_lock then return end
+  server_lock = true
+  fclog("bridge", "server side locked read-only for this game session (" .. tostring(why) .. ")")
+  bsend({ t = "lock", why = tostring(why) })
 end
 
 -- minimal JSON reader for the launcher's commands (flat objects)
@@ -1360,6 +1390,7 @@ local HANDLERS = {}
 HANDLERS.ping = function(c) bsend({ t = "pong", seq = c.seq }) end
 HANDLERS.evalon = function(c)
   BRIDGE.eval = true
+  lock_server("Lua eval turned on")
   fclog("bridge", "Lua eval turned on by the launcher")
   bsend({ t = "evalon", seq = c.seq })
 end
@@ -1446,6 +1477,7 @@ do
           profile = tonumber(getenv("FRUITCRAFT_PROFILE") or ""), server = plain(rawget(_G, "_serverType")) })
         Runtime:addEventListener("enterFrame", bridge_poll)
         fclog("bridge", "connected to the workbench on 127.0.0.1:" .. port .. " (Lua eval " .. (BRIDGE.eval and "on" or "off") .. ")")
+        if BRIDGE.eval then lock_server("lua_console = 1") end
       else
         fclog("bridge", "cannot connect to 127.0.0.1:" .. port .. ": " .. tostring(err))
       end
@@ -1486,9 +1518,10 @@ if type(network) == "table" and type(network.request) == "function" then
   local last_reads = {}
   network.request = function(url, method, listener, params)
     local u = tostring(url)
-    if BRIDGE and from_console() and not is_read(u) then
+    if BRIDGE and not is_read(u) and (from_console() or (server_lock and not plain_file(u, method))) then
       seq = seq + 1
-      fclog("bridge", "BLOCKED (console code, not a read endpoint): " .. tostring(method) .. " " .. endpoint_of(u))
+      fclog("bridge", "BLOCKED (" .. (server_lock and "session read-only" or "console code") .. ", not a read endpoint): "
+        .. tostring(method) .. " " .. endpoint_of(u))
       dlog("ERROR", "BLOCKED console request " .. tostring(method) .. " " .. u)
       bsend({ t = "blocked", id = seq, time = now_text(), method = tostring(method or "GET"), url = mask(u) })
       return nil
@@ -1616,6 +1649,122 @@ if type(network) == "table" and type(network.request) == "function" then
   end
 else
   fclog("WARN", "network library not available")
+end
+
+-- Debug session only: the read-only guard at the network layer (see the
+-- bridge header). network.request is guarded above; here network.upload,
+-- network.download, LuaSocket and the debug library's upvalue access.
+if BRIDGE then
+  local seqb = 0
+  local function blocked(kind, method, u, why)
+    seqb = seqb + 1
+    fclog("bridge", "BLOCKED (" .. why .. "): " .. kind .. " " .. tostring(method) .. " " .. endpoint_of(u))
+    bsend({ t = "blocked", id = 1000000 + seqb, time = now_text(), method = tostring(method or kind), url = mask(tostring(u)) })
+  end
+  local function guarded_now() return server_lock or from_console() end
+  if type(network) == "table" then
+    if type(network.request) == "function" then GUARDED[network.request] = true end
+    if bridge_replay then GUARDED[bridge_replay] = true end
+    local up = network.upload
+    if type(up) == "function" then
+      network.upload = function(url, method, ...)
+        if guarded_now() then return blocked("upload", method, url, "uploads are off while the console is on") end
+        return up(url, method, ...)
+      end
+      GUARDED[network.upload] = true
+    end
+    local down = network.download
+    if type(down) == "function" then
+      network.download = function(url, method, ...)
+        if not is_read(url) and guarded_now() and not plain_file(url, method) then
+          return blocked("download", method, url, "not a read endpoint")
+        end
+        return down(url, method, ...)
+      end
+      GUARDED[network.download] = true
+    end
+  end
+  -- LuaSocket: while guarded, a connection may only reach this machine, and on
+  -- any other connection only chat subscribe / keep-alive lines are sent
+  local loopback = setmetatable({}, { __mode = "k" })
+  local function is_loop(h) h = tostring(h) return h == "127.0.0.1" or h == "localhost" or h == "::1" end
+  local function safe_line(data)
+    local d = tostring(data)
+    return d:find("^__SUBSCRIBE__") ~= nil or d:find("^__UNSUBSCRIBE__") ~= nil or d == "" or d:find("^%s+$") ~= nil
+  end
+  local patched = {}
+  local function patch_class(obj)
+    local okm, mt = pcall(debug.getmetatable, obj)
+    if not okm or type(mt) ~= "table" or type(mt.__index) ~= "table" or patched[mt] then return end
+    patched[mt] = true
+    local idx = mt.__index
+    local c, sd = idx.connect, idx.send
+    if type(c) == "function" then
+      idx.connect = function(self, host, ...)
+        if guarded_now() and not is_loop(host) then
+          fclog("bridge", "BLOCKED (session read-only): socket connect to " .. tostring(host))
+          return nil, "blocked by the workbench (server side read-only)"
+        end
+        loopback[self] = is_loop(host)
+        return c(self, host, ...)
+      end
+      GUARDED[idx.connect] = true
+    end
+    if type(sd) == "function" then
+      idx.send = function(self, data, ...)
+        if guarded_now() and loopback[self] ~= true then
+          if loopback[self] == nil then
+            local okp, h = pcall(self.getpeername, self)
+            loopback[self] = okp and is_loop(h) or false
+          end
+          if not loopback[self] and not safe_line(data) then
+            fclog("bridge", "BLOCKED (session read-only): socket send of " .. #tostring(data) .. " bytes")
+            return nil, "blocked by the workbench (server side read-only)"
+          end
+        end
+        return sd(self, data, ...)
+      end
+      GUARDED[idx.send] = true
+    end
+  end
+  local oks, socket = pcall(require, "socket")
+  if oks and type(socket) == "table" then
+    pcall(patch_class, BRIDGE.sock) -- the connected (client) class
+    loopback[BRIDGE.sock] = true
+    if type(socket.tcp) == "function" then
+      local okt, t = pcall(socket.tcp)
+      if okt and t then pcall(patch_class, t) pcall(function() t:close() end) end -- the master class
+    end
+    local sconnect = socket.connect
+    if type(sconnect) == "function" then
+      socket.connect = function(host, ...)
+        if guarded_now() and not is_loop(host) then
+          fclog("bridge", "BLOCKED (session read-only): socket.connect to " .. tostring(host))
+          return nil, "blocked by the workbench (server side read-only)"
+        end
+        local s2, e = sconnect(host, ...)
+        if s2 then pcall(patch_class, s2) loopback[s2] = is_loop(host) end
+        return s2, e
+      end
+      GUARDED[socket.connect] = true
+    end
+  end
+  -- the originals stay out of reach of debug.getupvalue / setupvalue
+  local gu, su = debug.getupvalue, debug.setupvalue
+  if type(gu) == "function" then
+    debug.getupvalue = function(f, i)
+      if GUARDED[f] then return nil end
+      return gu(f, i)
+    end
+    GUARDED[debug.getupvalue] = true
+  end
+  if type(su) == "function" then
+    debug.setupvalue = function(f, i, v)
+      if GUARDED[f] then return nil end
+      return su(f, i, v)
+    end
+    GUARDED[debug.setupvalue] = true
+  end
 end
 
 -- Scene changes (debug stream + snapshot refresh) and value changes.
