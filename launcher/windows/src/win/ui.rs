@@ -317,6 +317,9 @@ struct TileInfo {
     accent: bool,
     /// Faded (locked achievement).
     dim: bool,
+    /// Picture used when `icon` is missing from the game's files (the game
+    /// itself names a few pictures it does not ship).
+    fallback: Option<&'static str>,
 }
 
 struct Ui {
@@ -1111,6 +1114,7 @@ impl Ui {
                     },
                     accent: it.active,
                     dim: false,
+                    fallback: None,
                 })
                 .collect(),
             AccSub::Cards => s
@@ -1125,6 +1129,7 @@ impl Ui {
                     sub: strings::card_line(it.count, it.power),
                     accent: false,
                     dim: false,
+                    fallback: None,
                 })
                 .collect(),
             AccSub::Buildings => {
@@ -1143,6 +1148,7 @@ impl Ui {
                             sub: strings::building_line(b.level, b.max_level, b.items, b.tribe),
                             accent: false,
                             dim: false,
+                            fallback: None,
                         }
                     })
                     .collect();
@@ -1200,6 +1206,7 @@ impl Ui {
                             sub: v,
                             accent: false,
                             dim: false,
+                            fallback: None,
                         });
                     }
                 }
@@ -1224,6 +1231,7 @@ impl Ui {
                     },
                     accent: !a.locked,
                     dim: a.locked,
+                    fallback: (!a.locked).then_some("Assets-SD/General/FC-tick.png"),
                 })
                 .collect(),
             AccSub::Manage => Vec::new(),
@@ -1767,7 +1775,15 @@ impl Ui {
         let items: Vec<(Option<String>, bool, bool)> = self
             .tiles()
             .into_iter()
-            .map(|t| (t.icon, t.accent, t.dim))
+            .map(|t| {
+                // the game's picture, else the fallback when that one exists
+                let icon = match (&t.icon, t.fallback) {
+                    (Some(rel), Some(fb)) if self.icon(rel).is_none() => Some(fb.to_string()),
+                    (None, Some(fb)) => Some(fb.to_string()),
+                    _ => t.icon,
+                };
+                (icon, t.accent, t.dim)
+            })
             .collect();
         if items.is_empty() {
             let f = &mut self.frame;

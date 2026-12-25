@@ -248,7 +248,7 @@ pub fn building_name(key: &str) -> &'static str {
         "mainhall" => "تالار قبیله",
         "defense" => "ساختمان دفاع",
         "offense" => "ساختمان حمله",
-        "cooldown" => "ساختمان استراحت",
+        "cooldown" => "استراحتگاه",
         _ => "ساختمان",
     }
 }
