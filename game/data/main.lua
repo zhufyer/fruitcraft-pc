@@ -1508,6 +1508,244 @@ local function key_list(t)
   return table.concat(keys, ",")
 end
 
+-- ---------------------------------------------------------------------------
+-- Readable traffic (debug mode only; nothing here runs otherwise).
+-- The game does not send its API calls in the clear. Utils.Network builds the
+-- body as  edata=<urlEncode(xorEncrypt(json.encode(params)))>&version=2  and
+-- runs every answer from its API host through xorDecrypt before json.decode;
+-- both live in Utils.Toolbox (a repeating-key XOR with a key built into the
+-- game, wrapped in base64). The original bytecode stays untouched: once the
+-- game has loaded Utils.Toolbox its two functions are wrapped here, so
+--   * a request is captured BEFORE encryption: the plain JSON the game handed
+--     to xorEncrypt, paired with the wire body only when xorEncrypt's output is
+--     exactly the body's edata (anything else falls back to the game's own
+--     xorDecrypt of the edata);
+--   * an answer is captured AFTER decryption: what the game's xorDecrypt
+--     returned while that request's listener ran (or the decoded event.response
+--     the game's handler left behind).
+-- The workbench gets both views: decoded and raw (wire). Decoded texts are
+-- masked for real secrets only (tokens, passwords, restore keys, device ids,
+-- cookies); the unmasked copy stays in this process (last 200 requests) and
+-- is sent to the local workbench only when its "show secrets" toggle asks.
+-- The wrappers return exactly what the originals return.
+-- ---------------------------------------------------------------------------
+local TRAFFIC = { hooked = false, in_dec = 0, pending = nil, active = nil, plain = {}, order = {}, done = {} }
+local REAL_SECRET_KEYS = { "token", "password", "passwd", "secret", "restore", "udid", "device_id", "deviceid",
+  "auth", "cookie", "session", "sessid", "pin_code", "otp" }
+local function real_secret_key(k)
+  k = tostring(k):lower()
+  for _, s in ipairs(REAL_SECRET_KEYS) do
+    if k:find(s, 1, true) then return true end
+  end
+  return false
+end
+
+-- masks only real secrets in a decoded text; secret values found are
+-- remembered, so they are masked everywhere else too
+local function mask_plain(s)
+  s = tostring(s)
+  if not DEBUG.mask_secrets then return s end
+  s = s:gsub('"([%w_%-]+)"(%s*:%s*)"([^"]*)"', function(k, sep, v)
+    if real_secret_key(k) and v ~= "" then
+      remember_secret(v)
+      return '"' .. k .. '"' .. sep .. '"***"'
+    end
+  end)
+  s = s:gsub('"([%w_%-]+)"(%s*:%s*)(%d%d%d%d%d%d+)', function(k, sep, v)
+    if real_secret_key(k) then remember_secret(v) return '"' .. k .. '"' .. sep .. '"***"' end
+  end)
+  s = s:gsub("([?&])([%w_%-]+)=([^&%s]*)", function(p, k, v)
+    if real_secret_key(k) and v ~= "" then return p .. k .. "=***" end
+  end)
+  for v in pairs(SECRET_VALUES) do
+    local i = 1
+    while true do
+      local a, b = s:find(v, i, true)
+      if not a then break end
+      s = s:sub(1, a - 1) .. "***" .. s:sub(b + 1)
+      i = a + 3
+    end
+  end
+  return s
+end
+
+-- valid UTF-8 only (the launcher reads text lines): bad bytes become "?"
+local function utf8_clean(s)
+  if not s:find("[\128-\255]") then return s end
+  local out, i, n = {}, 1, #s
+  while i <= n do
+    local c = s:byte(i)
+    local len = c < 0x80 and 1 or (c >= 0xC2 and c <= 0xDF) and 2 or (c >= 0xE0 and c <= 0xEF) and 3
+      or (c >= 0xF0 and c <= 0xF4) and 4 or 0
+    local ok = len > 0 and i + len - 1 <= n
+    if ok then
+      for j = i + 1, i + len - 1 do
+        local d = s:byte(j)
+        if d < 0x80 or d > 0xBF then ok = false break end
+      end
+    end
+    if ok then
+      out[#out + 1] = s:sub(i, i + len - 1)
+      i = i + len
+    else
+      out[#out + 1] = "?"
+      i = i + 1
+    end
+  end
+  return table.concat(out)
+end
+
+-- text a person can read (JSON or words), not leftover cipher bytes
+local function readable(d)
+  if type(d) ~= "string" or d == "" then return false end
+  if d:find("[%z\1-\8\11\12\14-\31]") then return false end
+  return true
+end
+
+local function url_unescape(s)
+  return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+local COOKIE_ATTR = { path = true, domain = true, expires = true, ["max-age"] = true, samesite = true,
+  secure = true, httponly = true, priority = true }
+-- header table -> "Name: value" lines (sorted); masked = real secrets hidden
+local function headers_text(h, masked)
+  if type(h) ~= "table" then return nil end
+  local keys = {}
+  for k in pairs(h) do keys[#keys + 1] = tostring(k) end
+  table.sort(keys)
+  local lines = {}
+  for _, k in ipairs(keys) do
+    local v = tostring(h[k])
+    if masked and DEBUG.mask_secrets then
+      local lk = k:lower()
+      if lk == "cookie" or lk == "set-cookie" or lk == "authorization" or real_secret_key(lk) then
+        -- every cookie value; Set-Cookie attributes (path, expires, ...) stay readable
+        v = v:gsub("([^;,%s=]+)=([^;,]*)", function(n, x)
+          if COOKIE_ATTR[n:lower()] or x == "" then return nil end
+          remember_secret(x)
+          return n .. "=***"
+        end)
+        if not v:find("=", 1, true) and v ~= "" then v = "***" end
+      else
+        v = mask_plain(v)
+      end
+    end
+    lines[#lines + 1] = k .. ": " .. v
+  end
+  return utf8_clean(table.concat(lines, "\n"))
+end
+
+-- the game's own xorDecrypt on a cipher text (base64); nil when it is not one
+local function game_decrypt(text)
+  local dec = TRAFFIC.orig_dec
+  if not dec or type(text) ~= "string" or #text < 4 or not text:find("^[%w+/=\r\n]+$") then return nil end
+  TRAFFIC.in_dec = TRAFFIC.in_dec + 1
+  local ok, d = pcall(dec, text)
+  TRAFFIC.in_dec = TRAFFIC.in_dec - 1
+  if ok and readable(d) then return d end
+  return nil
+end
+
+-- wraps Utils.Toolbox.xorEncrypt / xorDecrypt (once)
+local function hook_toolbox(tb)
+  if TRAFFIC.hooked or not DEBUG.enabled or type(tb) ~= "table" then return end
+  local enc, dec = rawget(tb, "xorEncrypt"), rawget(tb, "xorDecrypt")
+  if type(enc) ~= "function" or type(dec) ~= "function" then return end
+  TRAFFIC.hooked, TRAFFIC.orig_enc, TRAFFIC.orig_dec = true, enc, dec
+  local function after_enc(plain, ...)
+    local out = ...
+    -- xorDecrypt calls xorEncrypt itself (XOR both ways): not a request
+    if TRAFFIC.in_dec == 0 and type(plain) == "string" and type(out) == "string" then
+      TRAFFIC.pending = { plain = plain, out = out }
+    end
+    return ...
+  end
+  tb.xorEncrypt = function(s, ...) return after_enc(s, enc(s, ...)) end
+  local function after_dec(...)
+    TRAFFIC.in_dec = math.max(0, TRAFFIC.in_dec - 1)
+    local out = ...
+    local id = TRAFFIC.active
+    if id and type(out) == "string" then
+      TRAFFIC.active = nil
+      TRAFFIC.on_res_decoded(id, out, "xorDecrypt")
+    end
+    return ...
+  end
+  tb.xorDecrypt = function(s, ...)
+    TRAFFIC.in_dec = TRAFFIC.in_dec + 1
+    return after_dec(dec(s, ...))
+  end
+  GUARDED[tb.xorEncrypt] = true
+  GUARDED[tb.xorDecrypt] = true
+  fclog("net", "readable traffic: the game's xorEncrypt / xorDecrypt are watched (debug mode)")
+end
+if DEBUG.enabled then
+  local orig_require = require
+  _G.require = function(name, ...)
+    local m = orig_require(name, ...)
+    if not TRAFFIC.hooked and name == "Utils.Toolbox" then pcall(hook_toolbox, m) end
+    return m
+  end
+end
+local function ensure_hooks()
+  if not TRAFFIC.hooked and DEBUG.enabled then pcall(hook_toolbox, package.loaded["Utils.Toolbox"]) end
+end
+
+-- the plain JSON of a wire body ("edata=...&version=2"), and how it was found
+local function decode_request(body)
+  if type(body) ~= "string" then return nil end
+  local ed = body:match("^edata=([^&]*)") or body:match("&edata=([^&]*)")
+  local p = TRAFFIC.pending
+  TRAFFIC.pending = nil
+  if not ed then return nil end
+  local enc = url_unescape(ed)
+  if p and (p.out == enc or p.out == ed) and readable(p.plain) then return p.plain, "xorEncrypt" end
+  local d = game_decrypt(enc)
+  if d then return d, "xorDecrypt" end
+  return nil
+end
+
+-- unmasked copies for the workbench's "show secrets" (memory only)
+local function keep_plain(id, field, value)
+  local p = TRAFFIC.plain[id]
+  if not p then
+    p = {}
+    TRAFFIC.plain[id] = p
+    TRAFFIC.order[#TRAFFIC.order + 1] = id
+    if #TRAFFIC.order > 200 then
+      local old = table.remove(TRAFFIC.order, 1)
+      TRAFFIC.plain[old], TRAFFIC.done[old] = nil, nil
+    end
+  end
+  p[field] = value
+end
+
+TRAFFIC.on_res_decoded = function(id, text, via)
+  if TRAFFIC.done[id] then return end
+  TRAFFIC.done[id] = true
+  if not readable(text) then return end
+  local clean = utf8_clean(text)
+  keep_plain(id, "res", clean)
+  bsend({ t = "resdec", id = id, via = via, bytes = #text, body = mask_plain(clean):sub(1, 1048576) })
+  if DEBUG_LOG and DEBUG.network and DEBUG.network_bodies then
+    dlog("NET<", string.format("#%d decoded (%s): %s", id, via, body_text(mask_plain(clean))))
+  end
+end
+
+HANDLERS.reveal = function(c)
+  local id = tonumber(c.id)
+  local p = id and TRAFFIC.plain[id]
+  if not p then
+    bsend({ t = "revealed", seq = c.seq, id = id or -1, ok = false })
+    return
+  end
+  fclog("bridge", "secrets shown in the workbench for request #" .. id .. " (local only)")
+  bsend({ t = "revealed", seq = c.seq, id = id, ok = true, url = p.url, req = p.req, res = p.res,
+    reqh = p.reqh, resh = p.resh })
+end
+_G.fruitcraftTraffic = TRAFFIC -- tests
+
 if type(network) == "table" and type(network.request) == "function" then
   local orig_request = network.request
   local failures = 0
@@ -1516,10 +1754,36 @@ if type(network) == "table" and type(network.request) == "function" then
   -- the game's last read requests (memory only), repeated unchanged by the
   -- workbench's "fetch fresh data"
   local last_reads = {}
+  -- one request event for the workbench: raw (wire) body plus the decoded one
+  local function send_req(n, u, method, params, replay)
+    local body = type(params) == "table" and params.body or nil
+    local dec, via = nil, nil
+    if type(body) == "string" then dec, via = decode_request(body) end
+    if dec then dec = utf8_clean(dec) end
+    local headers = type(params) == "table" and params.headers or nil
+    keep_plain(n, "url", u)
+    keep_plain(n, "req", dec)
+    keep_plain(n, "reqh", headers_text(headers, false))
+    bsend({ t = "req", id = n, replay = replay or nil, time = now_text(), method = tostring(method or "GET"), url = mask(u),
+      body = body ~= nil and utf8_clean(mask(tostring(body)):sub(1, 65536)) or nil,
+      dec = dec and mask_plain(dec):sub(1, 262144) or nil, via = via,
+      headers = headers_text(headers, true) })
+    return dec, via
+  end
+  local function send_res(n, event, started)
+    local resp = event and event.response
+    local text = type(resp) == "string" and resp or (resp ~= nil and ("<" .. type(resp) .. ">") or "")
+    keep_plain(n, "resh", headers_text(event and event.responseHeaders, false))
+    bsend({ t = "res", id = n, status = tonumber(event and event.status) or -1, error = (event and event.isError) and true or false,
+      ms = math.floor(clock_ms() - started + 0.5), bytes = #text, body = utf8_clean(mask(text):sub(1, 262144)),
+      headers = headers_text(event and event.responseHeaders, true) })
+    return text
+  end
   network.request = function(url, method, listener, params)
     local u = tostring(url)
     if BRIDGE and not is_read(u) and (from_console() or (server_lock and not plain_file(u, method))) then
       seq = seq + 1
+      TRAFFIC.pending = nil
       fclog("bridge", "BLOCKED (" .. (server_lock and "session read-only" or "console code") .. ", not a read endpoint): "
         .. tostring(method) .. " " .. endpoint_of(u))
       dlog("ERROR", "BLOCKED console request " .. tostring(method) .. " " .. u)
@@ -1531,29 +1795,31 @@ if type(network) == "table" and type(network.request) == "function" then
     if not is_load and not net_debug and not BRIDGE then
       return orig_request(url, method, listener, params)
     end
+    ensure_hooks()
+    TRAFFIC.in_dec = 0
     seq = seq + 1
     local n = seq
     local started = clock_ms()
+    local dec, via
     if BRIDGE then
       if is_read(u) then last_reads[endpoint_of(u)] = { url = url, method = method, params = params } end
-      local body = type(params) == "table" and params.body or nil
-      bsend({ t = "req", id = n, time = now_text(), method = tostring(method or "GET"), url = mask(u),
-        body = body ~= nil and mask(tostring(body)):sub(1, 65536) or nil })
+      dec, via = send_req(n, u, method, params)
+    elseif net_debug and DEBUG.network_bodies and type(params) == "table" then
+      dec, via = decode_request(params.body)
+    else
+      TRAFFIC.pending = nil
     end
     if net_debug then
       local line = string.format("#%d %s %s", n, tostring(method), u)
       if DEBUG.network_bodies and type(params) == "table" and params.body ~= nil then
         line = line .. "  body=" .. body_text(params.body)
+        if dec then line = line .. "  decoded(" .. via .. ")=" .. body_text(mask_plain(dec)) end
       end
       dlog("NET>", line)
     end
     local function watched(event)
-      if BRIDGE then
-        local resp = event and event.response
-        local text = type(resp) == "string" and resp or (resp ~= nil and ("<" .. type(resp) .. ">") or "")
-        bsend({ t = "res", id = n, status = tonumber(event and event.status) or -1, error = (event and event.isError) and true or false,
-          ms = math.floor(clock_ms() - started + 0.5), bytes = #text, body = mask(text):sub(1, 262144) })
-      end
+      local raw = event and event.response
+      if BRIDGE then send_res(n, event, started) end
       if net_debug then
         local line = string.format("#%d %s status=%s%s %s", n, u, tostring(event and event.status),
           (event and event.isError) and " ERROR" or "",
@@ -1564,7 +1830,16 @@ if type(network) == "table" and type(network.request) == "function" then
         dlog("NET<", line)
       end
       local result
-      if type(listener) == "function" then result = listener(event) end
+      if type(listener) == "function" then
+        -- the game's xorDecrypt during its own handler is this answer, decoded
+        TRAFFIC.active = n
+        result = listener(event)
+        if TRAFFIC.active == n then TRAFFIC.active = nil end
+        local now = event and event.response
+        if not TRAFFIC.done[n] and type(now) == "string" and now ~= raw then
+          TRAFFIC.on_res_decoded(n, now, "handler")
+        end
+      end
       if is_load then
         local bad = event == nil or event.isError or (tonumber(event.status) or 0) <= 0
         if bad then
@@ -1626,20 +1901,20 @@ if type(network) == "table" and type(network.request) == "function" then
     local n = seq
     local started = clock_ms()
     local u = tostring(r.url)
-    local body = type(r.params) == "table" and r.params.body or nil
-    bsend({ t = "req", id = n, replay = true, time = now_text(), method = tostring(r.method or "GET"), url = mask(u),
-      body = body ~= nil and mask(tostring(body)):sub(1, 65536) or nil })
+    TRAFFIC.pending = nil
+    send_req(n, u, r.method, r.params, true)
     fclog("bridge", "fetch fresh: repeating the game's " .. ep .. " request")
     orig_request(r.url, r.method, function(event)
-      local resp = event and event.response
-      local text = type(resp) == "string" and resp or ""
-      bsend({ t = "res", id = n, status = tonumber(event and event.status) or -1, error = (event and event.isError) and true or false,
-        ms = math.floor(clock_ms() - started + 0.5), bytes = #text, body = mask(text):sub(1, 262144) })
+      local text = send_res(n, event, started)
+      -- no game handler runs for a repeat: its answer is decoded with the
+      -- game's own xorDecrypt here
+      local plain = game_decrypt(text)
+      if plain then TRAFFIC.on_res_decoded(n, plain, "xorDecrypt") end
       fclog("bridge", "fetch fresh " .. ep .. ": status " .. tostring(event and event.status))
       if ep == "player/load" and event and not event.isError then
         local okj, json = pcall(require, "json")
         if okj and type(json) == "table" then
-          local okd, data = pcall(json.decode, text)
+          local okd, data = pcall(json.decode, plain or text)
           if okd and type(data) == "table" and type(data.data) == "table" then last_load = data.data end
         end
         snapshot_soon("fetch fresh", 300)

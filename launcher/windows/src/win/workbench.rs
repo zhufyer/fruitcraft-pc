@@ -18,7 +18,7 @@ use super::bridge::Bridge;
 use super::shell;
 use super::wide::wide;
 use crate::art::{self, Image};
-use crate::devbridge::{self, History, Requests, Table};
+use crate::devbridge::{self, DetailView, History, ReqWord, Requests, Table};
 use crate::geom::Rect;
 use crate::json::{self, Value};
 use crate::{debugcfg, logf};
@@ -89,6 +89,9 @@ pub const ID_REQ_LIST: usize = 1202;
 pub const ID_REQ_DETAIL: usize = 1203;
 pub const ID_REQ_COPY: usize = 1204;
 pub const ID_REQ_REPEAT: usize = 1205;
+pub const ID_REQ_PLAIN: usize = 1206;
+pub const ID_REQ_RAW: usize = 1207;
+pub const ID_REQ_REVEAL: usize = 1208;
 pub const ID_TBL_SOURCE: usize = 1301;
 pub const ID_TBL_FILTER: usize = 1302;
 pub const ID_TBL_LIST: usize = 1303;
@@ -245,6 +248,11 @@ struct Workbench {
     requests: Requests,
     req_view: Vec<usize>,
     req_selected: Option<i64>,
+    /// «متن ساده» (decoded, default) or «خام» (raw wire).
+    view: DetailView,
+    /// Local "show secrets": the game sends the unmasked copy on request.
+    reveal: bool,
+    reveal_asked: std::collections::HashSet<(i64, bool)>,
     table: Table,
     tbl_view: Vec<usize>,
     sort: Option<(usize, bool)>,
@@ -276,6 +284,8 @@ thread_local! {
     static BRUSH_BG: Cell<isize> = const { Cell::new(0) };
     static TAB: Cell<usize> = const { Cell::new(0) };
     static EVAL_ON: Cell<bool> = const { Cell::new(false) };
+    static RAW_VIEW: Cell<bool> = const { Cell::new(false) };
+    static REVEAL: Cell<bool> = const { Cell::new(false) };
     static INPUT_PROC: Cell<isize> = const { Cell::new(0) };
     static HEADER_TEXT: RefCell<(String, String, String)> = const { RefCell::new((String::new(), String::new(), String::new())) };
 }
@@ -323,6 +333,7 @@ pub fn open(spec: Spec) -> Option<(HWND, u16, String)> {
             w.requests = Requests::default();
             w.req_view.clear();
             w.req_selected = None;
+            w.reveal_asked.clear();
             w.logged_requests = 0;
             w.refresh_requests();
             w.set_detail("");
@@ -537,7 +548,7 @@ pub fn open(spec: Spec) -> Option<(HWND, u16, String)> {
         );
         style_list(lv);
         for (i, (name, w)) in [
-            ("Time", 92),
+            ("# · Time", 122),
             ("Type", 66),
             ("Method", 58),
             ("Endpoint", 150),
@@ -580,6 +591,21 @@ pub fn open(spec: Spec) -> Option<(HWND, u16, String)> {
             ID_REQ_REPEAT,
             fonts.label,
         );
+        for (id, label) in [
+            (ID_REQ_PLAIN, "متن ساده"),
+            (ID_REQ_RAW, "خام"),
+            (ID_REQ_REVEAL, "Show secrets"),
+        ] {
+            mk(
+                &mut c,
+                "BUTTON",
+                label,
+                WS_TABSTOP | BS_OWNERDRAW as u32,
+                0,
+                id,
+                fonts.label,
+            );
+        }
         let combo = mk(
             &mut c,
             "COMBOBOX",
@@ -709,6 +735,9 @@ pub fn open(spec: Spec) -> Option<(HWND, u16, String)> {
             requests: Requests::default(),
             req_view: Vec::new(),
             req_selected: None,
+            view: DetailView::Plain,
+            reveal: false,
+            reveal_asked: std::collections::HashSet::new(),
             table: Table::default(),
             tbl_view: Vec::new(),
             sort: None,
@@ -913,9 +942,14 @@ impl Workbench {
         let ch = ri.bottom() - cy;
         // requests
         self.mv(ID_REQ_FILTER, Rect::new(ri.x, cy, ri.w, 28));
-        let list_h = (ch - 28 - 8 - 30 - 8 - 8) * 52 / 100;
+        let list_h = (ch - 28 - 8 - 30 - 8 - 8 - 32) * 46 / 100;
         self.mv(ID_REQ_LIST, Rect::new(ri.x, cy + 36, ri.w, list_h));
-        let dy = cy + 36 + list_h + 8;
+        let vy = cy + 36 + list_h + 8;
+        self.mv(ID_REQ_PLAIN, Rect::new(ri.x, vy, 104, 26));
+        self.mv(ID_REQ_RAW, Rect::new(ri.x + 110, vy, 72, 26));
+        let sw = 140.min(ri.w - 190).max(90);
+        self.mv(ID_REQ_REVEAL, Rect::new(ri.x + ri.w - sw, vy, sw, 26));
+        let dy = vy + 32;
         let det_h = ri.bottom() - dy - 38;
         self.mv(ID_REQ_DETAIL, Rect::new(ri.x, dy, ri.w, det_h));
         let bw = (ri.w - 6) / 2;
@@ -925,7 +959,7 @@ impl Workbench {
             Rect::new(ri.x + bw + 6, ri.bottom() - 30, ri.w - bw - 6, 30),
         );
         // endpoint column takes the room left
-        let fixed = 92 + 66 + 58 + 58 + 50 + 22;
+        let fixed = 122 + 66 + 58 + 58 + 50 + 22;
         // SAFETY: our list view.
         unsafe {
             SendMessageW(
@@ -980,6 +1014,9 @@ impl Workbench {
                 ID_REQ_DETAIL,
                 ID_REQ_COPY,
                 ID_REQ_REPEAT,
+                ID_REQ_PLAIN,
+                ID_REQ_RAW,
+                ID_REQ_REVEAL,
             ],
             &[
                 ID_TBL_SOURCE,
@@ -1184,6 +1221,10 @@ impl Workbench {
                 return;
             }
             _ => {}
+        }
+        if let Some(w) = devbridge::req_word(&code) {
+            self.print_requests(w);
+            return;
         }
         if !self.connected {
             self.append_output("✖ the game is not connected (yet)\r\n");
@@ -1397,7 +1438,7 @@ impl Workbench {
         let seq = v.get("seq").int().unwrap_or(0) as u64;
         let pending = self.pending.remove(&seq);
         match v.get("t").str().unwrap_or("") {
-            "req" | "res" | "blocked" => self.on_request(&v),
+            "req" | "res" | "blocked" | "resdec" | "revealed" => self.on_request(&v),
             "evalres" => {
                 let mut s = String::new();
                 for l in v.get("out").arr() {
@@ -1536,24 +1577,53 @@ impl Workbench {
     }
 
     fn on_request(&mut self, v: &Value) {
+        let kind = v.get("t").str().unwrap_or("").to_string();
         let Some(i) = self.requests.apply(v) else {
             return;
         };
         let r = &self.requests.list[i];
-        if v.get("t").str() != Some("req") && self.logged_requests < 400 {
+        if (kind == "res" || kind == "blocked") && self.logged_requests < 400 {
             self.logged_requests += 1;
             logf!(
-                "workbench: NET {} {} {} {} {}ms",
+                "workbench: NET {} {} {} {} {}ms{}",
                 r.kind.label(),
                 r.method,
                 r.endpoint,
                 r.status_text(),
-                r.ms_text()
+                r.ms_text(),
+                if r.req_dec.is_some() {
+                    " (request decoded)"
+                } else {
+                    ""
+                }
             );
         }
-        let auto = self.req_selected.is_none() && r.endpoint == "player/load" && r.status.is_some();
+        if kind == "resdec" && self.logged_requests < 400 {
+            self.logged_requests += 1;
+            logf!(
+                "workbench: DECODED #{} {} {}: request {}, answer {} chars via the game's {}",
+                r.id,
+                r.method,
+                r.endpoint,
+                if r.req_dec.is_some() {
+                    format!("via the game's {}", r.req_via)
+                } else {
+                    "not encoded".into()
+                },
+                r.res_dec.as_ref().map(|d| d.chars().count()).unwrap_or(0),
+                r.res_via
+            );
+        }
+        if kind == "revealed" {
+            logf!("workbench: secrets shown locally for request #{}", r.id);
+        }
+        let auto = self.req_selected.is_none()
+            && r.endpoint == "player/load"
+            && (r.res_dec.is_some() || r.status.is_some());
         let id = r.id;
-        self.refresh_requests();
+        if kind != "resdec" && kind != "revealed" {
+            self.refresh_requests();
+        }
         if auto {
             if let Some(pos) = self
                 .req_view
@@ -1562,15 +1632,107 @@ impl Workbench {
             {
                 select_row(self.ctl(ID_REQ_LIST), pos);
                 self.req_selected = Some(id);
-                let d = self.requests.list[self.req_view[pos]].detail();
-                self.set_detail(&d);
+                self.show_selected();
             }
         } else if self.req_selected == Some(id) {
-            if let Some(k) = self.requests.list.iter().position(|q| q.id == id) {
-                let d = self.requests.list[k].detail();
-                self.set_detail(&d);
+            self.show_selected();
+        }
+    }
+
+    /// The selected request in the detail panel, in the chosen view; with
+    /// "show secrets" on, asks the game for the unmasked copy first.
+    fn show_selected(&mut self) {
+        let Some(id) = self.req_selected else {
+            self.set_detail("");
+            return;
+        };
+        let Some(r) = self.requests.by_id(id) else {
+            return;
+        };
+        if self.reveal {
+            let complete = r.res_dec.is_some() || r.status.is_some();
+            let have = r
+                .revealed
+                .as_ref()
+                .is_some_and(|x| x.res.is_some() || r.res_dec.is_none());
+            if !have && self.reveal_asked.insert((id, complete)) {
+                let sid = id.to_string();
+                self.send("reveal", Pending::Other, &[("id", &sid)]);
             }
         }
+        let Some(r) = self.requests.by_id(id) else {
+            return;
+        };
+        let d = r.detail_view(self.view, self.reveal);
+        self.set_detail(&d);
+    }
+
+    fn set_view(&mut self, view: DetailView) {
+        self.view = view;
+        RAW_VIEW.with(|c| c.set(view == DetailView::Raw));
+        for id in [ID_REQ_PLAIN, ID_REQ_RAW] {
+            // SAFETY: our child windows.
+            unsafe { InvalidateRect(self.ctl(id), std::ptr::null(), 0) };
+        }
+        logf!(
+            "workbench: request view {}",
+            if view == DetailView::Raw {
+                "raw"
+            } else {
+                "plain (decoded)"
+            }
+        );
+        self.show_selected();
+    }
+
+    fn toggle_reveal(&mut self) {
+        self.reveal = !self.reveal;
+        REVEAL.with(|c| c.set(self.reveal));
+        set_text(
+            self.ctl(ID_REQ_REVEAL),
+            if self.reveal {
+                "Hide secrets"
+            } else {
+                "Show secrets"
+            },
+        );
+        if !self.reveal {
+            // forget the unmasked copies
+            for r in self.requests.list.iter_mut() {
+                r.revealed = None;
+            }
+            self.reveal_asked.clear();
+        }
+        logf!(
+            "workbench: secrets {}",
+            if self.reveal {
+                "shown (local only)"
+            } else {
+                "masked"
+            }
+        );
+        self.show_selected();
+    }
+
+    /// `req`, `req <n>`, `last` in the console: decoded request + answer.
+    fn print_requests(&mut self, w: ReqWord) {
+        let text = match w {
+            ReqWord::List => self.requests.summary(25),
+            ReqWord::One(n) => match self.requests.by_id(n) {
+                Some(r) => r.detail_view(DetailView::Plain, self.reveal) + "\r\n",
+                None => format!("✖ no request #{n} (type req for the list)\r\n"),
+            },
+            ReqWord::Last => match self.requests.last() {
+                Some(r) => r.detail_view(DetailView::Plain, self.reveal) + "\r\n",
+                None => "(no requests yet)\r\n".into(),
+            },
+        };
+        logf!(
+            "workbench: console printed requests ({:?}, {} chars)",
+            w,
+            text.len()
+        );
+        self.append_output(&text);
     }
 
     fn refresh_requests(&mut self) {
@@ -1852,6 +2014,9 @@ impl Workbench {
             (ID_TAB_TABLE, BN_CLICKED) => self.set_tab(1),
             (ID_TAB_TOOLS, BN_CLICKED) => self.set_tab(2),
             (ID_REQ_FILTER, EN_CHANGE) => self.refresh_requests(),
+            (ID_REQ_PLAIN, BN_CLICKED) => self.set_view(DetailView::Plain),
+            (ID_REQ_RAW, BN_CLICKED) => self.set_view(DetailView::Raw),
+            (ID_REQ_REVEAL, BN_CLICKED) => self.toggle_reveal(),
             (ID_REQ_COPY, BN_CLICKED) => {
                 let t = get_text(self.ctl(ID_REQ_DETAIL));
                 shell::copy_text(self.hwnd, &t);
@@ -1954,7 +2119,7 @@ impl Workbench {
                     };
                     let r = &self.requests.list[k];
                     match sub {
-                        0 => r.time.clone(),
+                        0 => format!("#{} {}", r.id, r.time),
                         1 => format!(" {} ", r.kind.label()),
                         2 => r.method.clone(),
                         3 => r.endpoint.clone(),
@@ -2005,8 +2170,7 @@ impl Workbench {
                 if id == ID_REQ_LIST {
                     if let Some(&k) = self.req_view.get(row as usize) {
                         self.req_selected = Some(self.requests.list[k].id);
-                        let d = self.requests.list[k].detail();
-                        self.set_detail(&d);
+                        self.show_selected();
                     }
                 } else if id == ID_TBL_LIST {
                     if let Some(&k) = self.tbl_view.get(row as usize) {
@@ -2462,7 +2626,14 @@ fn draw_button(dis: &DRAWITEMSTRUCT) {
     let is_tab = matches!(id, ID_TAB_REQ | ID_TAB_TABLE | ID_TAB_TOOLS);
     let active_tab = is_tab && id - ID_TAB_REQ == tab;
     let primary = id == ID_RUN || id == ID_EVALON;
-    let (bg, fg, border) = if primary {
+    let raw = RAW_VIEW.with(|c| c.get());
+    let seg_on = (id == ID_REQ_PLAIN && !raw) || (id == ID_REQ_RAW && raw);
+    let revealing = id == ID_REQ_REVEAL && REVEAL.with(|c| c.get());
+    let (bg, fg, border) = if seg_on {
+        (CARD_HOT, TEXT, GREEN)
+    } else if revealing {
+        (0x2B2410, GOLD, GOLD)
+    } else if primary {
         (if pressed { 0x0FA94F } else { GREEN }, ON_GREEN, GREEN)
     } else if active_tab {
         (CARD_HOT, TEXT, GREEN)

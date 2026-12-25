@@ -1,5 +1,49 @@
 # Changelog
 
+## v0.2.5 - readable traffic in the debug workbench
+
+Pre-release (branch `v0.2.5`). Normal (non-debug) mode is unchanged: nothing
+below runs unless `debug.config` has `enabled = 1`.
+
+**Requests and answers in plain text**
+* The game does not send its API calls in the clear: `Utils.Network` sends
+  `edata=<urlEncode(xorEncrypt(json))>&version=2`, and every answer from its
+  API host is run through `xorDecrypt` (a repeating-key XOR with a key built
+  into the game, wrapped in base64; both functions live in `Utils.Toolbox`).
+  0.2.4 showed only those encrypted bytes.
+* The bootstrap (`main.lua`) now wraps the game's own `xorEncrypt` /
+  `xorDecrypt` once `Utils.Toolbox` is loaded (original bytecode untouched):
+  a request is captured **before** encryption (the JSON handed to
+  `xorEncrypt`, used only when its output is exactly the body's `edata`,
+  otherwise the game's own `xorDecrypt` of the `edata`), an answer **after**
+  decryption (what `xorDecrypt` returned while that request's handler ran).
+  The wrappers return exactly what the originals return.
+* Requests pane detail: «متن ساده» (default) – endpoint, method, query and
+  form fields, request / response headers, status, timing, decoded request and
+  answer as pretty JSON; «خام» – the raw wire body and answer. Repeated
+  ("fetch fresh") requests are decoded too.
+* Secrets: only real ones are masked in the decoded view (tokens, passwords,
+  restore key, device ids, cookies). **Show secrets** asks the game for the
+  unmasked copy of the selected request (kept in memory for the last 200
+  requests, local only, never exported); **Hide secrets** forgets it.
+* Console words: `req` lists the newest requests with their numbers,
+  `req <n>` prints request n decoded with its answer, `last` the newest
+  answered one.
+* Exports (JSON) carry `request_decoded`, `response_decoded` and the headers
+  beside the raw bodies (masked).
+* The bridge reads bytes, so a stray non-UTF-8 byte can no longer drop it.
+
+**Unchanged rules**: server side read-only (only the game's own read
+endpoints are repeated, unchanged; after Lua eval is on every non-read request
+is BLOCKED), 127.0.0.1 only with a per-session token, original game files
+byte-identical (`tests/original-files.sha256`).
+
+**Tests**: Lua bootstrap tests with a game-like Toolbox (capture before
+encryption / after decryption, masking, show secrets, fetch fresh, debug off =
+nothing wrapped); Rust unit tests for both views, forms, export and console
+words; the Windows smoke reads the detail panel of the real `player/load`
+(decoded JSON with `avatar_id`, raw view differs) and shoots both views.
+
 ## v0.2.4 - debug workbench (debug mode only)
 
 Pre-release (branch `v0.2.4`). Normal (non-debug) mode is unchanged.

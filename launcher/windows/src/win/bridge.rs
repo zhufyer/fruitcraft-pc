@@ -70,19 +70,22 @@ impl Bridge {
                 post(target, msg, 1, Box::new(first));
                 loop {
                     reader.get_mut().set_limit(MAX_LINE);
-                    let mut line = String::new();
-                    match reader.read_line(&mut line) {
+                    // bytes, not read_line: one stray non-UTF-8 byte in an answer
+                    // must not drop the connection
+                    let mut buf = Vec::new();
+                    match reader.read_until(b'\n', &mut buf) {
                         Ok(0) => break,
                         Err(e)
                             if matches!(
                                 e.kind(),
                                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                            ) && line.is_empty() =>
+                            ) && buf.is_empty() =>
                         {
                             continue
                         }
                         Err(_) => break,
                         Ok(_) => {
+                            let line = String::from_utf8_lossy(&buf).into_owned();
                             if !line.ends_with('\n') {
                                 // over MAX_LINE: drop the connection
                                 logf!("bridge: line too long, closing");

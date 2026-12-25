@@ -175,6 +175,27 @@ impl ReqKind {
     }
 }
 
+/// The unmasked copy of a request the game sends when the workbench's
+/// "show secrets" toggle asks for it (kept in memory only, never exported).
+#[derive(Clone, Debug, Default)]
+pub struct Revealed {
+    pub url: String,
+    pub req: Option<String>,
+    pub res: Option<String>,
+    pub req_headers: String,
+    pub res_headers: String,
+}
+
+/// Which view the request detail shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DetailView {
+    /// «متن ساده»: decoded request / answer (pretty JSON), parameters, headers.
+    #[default]
+    Plain,
+    /// «خام»: what went over the wire, as it was.
+    Raw,
+}
+
 #[derive(Clone, Debug)]
 pub struct Request {
     pub id: i64,
@@ -187,8 +208,69 @@ pub struct Request {
     pub error: bool,
     pub ms: Option<i64>,
     pub bytes: Option<i64>,
+    /// Raw (wire) bodies, secrets masked.
     pub req_body: String,
     pub res_body: String,
+    /// Decoded bodies (the plain JSON before the game's encryption / after
+    /// its decryption), real secrets masked; `None` when nothing was encoded.
+    pub req_dec: Option<String>,
+    pub res_dec: Option<String>,
+    /// How the decoded text was captured (`xorEncrypt`, `xorDecrypt`, `handler`).
+    pub req_via: String,
+    pub res_via: String,
+    pub req_headers: String,
+    pub res_headers: String,
+    pub revealed: Option<Revealed>,
+}
+
+/// `a=1&b=x%20y` -> [("a","1"), ("b","x y")] (percent-decoded, `+` as space).
+pub fn form_pairs(s: &str) -> Vec<(String, String)> {
+    s.split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (url_unescape(k, true), url_unescape(v, true))
+        })
+        .collect()
+}
+
+/// Percent-decoding (invalid escapes kept as they are).
+pub fn url_unescape(s: &str, plus_space: bool) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'%' && i + 2 < b.len() {
+            let h = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
+            if let Some(v) = h {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if c == b'+' && plus_space { b' ' } else { c });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A body that is form fields (`k=v&k2=v2`) rather than JSON or text.
+fn looks_form(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && !t.starts_with('{')
+        && !t.starts_with('[')
+        && !t.contains(char::is_whitespace)
+        && t.split('&').all(|p| {
+            p.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty()
+                    && k.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_-.[]%".contains(c))
+            })
+        })
 }
 
 impl Request {
@@ -212,34 +294,198 @@ impl Request {
             Some(_) => 2,
         }
     }
-    /// Request and answer as readable text (JSON bodies pretty-printed).
-    pub fn detail(&self) -> String {
-        let mut s = format!(
-            "{} {}\r\n{}  ·  {}  ·  {} ms  ·  {} bytes\r\n",
+    /// True when the wire carried the game's encoded form (a decoded copy exists).
+    pub fn decoded(&self) -> bool {
+        self.req_dec.is_some() || self.res_dec.is_some()
+    }
+    fn head(&self, view: DetailView, url: &str) -> String {
+        format!(
+            "#{}  {} {}\r\n{}  ·  {}  ·  {} ms  ·  {} bytes on the wire  ·  {}\r\nview: {}\r\n",
+            self.id,
             self.method,
-            self.url,
+            url,
             self.kind.label(),
             self.status_text(),
             self.ms_text(),
-            self.bytes.map(|b| b.to_string()).unwrap_or_default()
-        );
-        if !self.req_body.is_empty() {
-            s.push_str("\r\n── request ──\r\n");
-            s.push_str(&crlf(&pretty(&self.req_body)));
-            s.push_str("\r\n");
-        }
-        s.push_str("\r\n── response ──\r\n");
-        if self.res_body.is_empty() {
-            s.push_str(if self.status.is_none() {
-                "(waiting)"
+            self.bytes
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| "?".into()),
+            self.time,
+            match view {
+                DetailView::Plain => "متن ساده (decoded)",
+                DetailView::Raw => "خام (raw wire)",
+            }
+        )
+    }
+    /// The request as readable text. `reveal` uses the unmasked copy when the
+    /// game has sent it (local "show secrets").
+    pub fn detail_view(&self, view: DetailView, reveal: bool) -> String {
+        let rv = if reveal { self.revealed.as_ref() } else { None };
+        let url = rv
+            .map(|r| r.url.as_str())
+            .filter(|u| !u.is_empty())
+            .unwrap_or(&self.url);
+        let mut s = self.head(view, url);
+        if reveal {
+            s.push_str(if rv.is_some() {
+                "secrets: SHOWN (local only — not in exports)\r\n"
             } else {
-                "(empty)"
+                "secrets: asking the game…\r\n"
             });
-        } else {
-            s.push_str(&crlf(&pretty(&self.res_body)));
+        }
+        let req_h = rv
+            .map(|r| r.req_headers.as_str())
+            .unwrap_or(&self.req_headers);
+        let res_h = rv
+            .map(|r| r.res_headers.as_str())
+            .unwrap_or(&self.res_headers);
+        if view == DetailView::Raw {
+            section(&mut s, "request headers", req_h);
+            s.push_str("\r\n── request body (raw wire) ──\r\n");
+            s.push_str(if self.req_body.is_empty() {
+                "(none)"
+            } else {
+                &self.req_body
+            });
+            s.push_str("\r\n");
+            section(&mut s, "response headers", res_h);
+            s.push_str("\r\n── response body (raw wire) ──\r\n");
+            s.push_str(&self.raw_res_text());
+            return s;
+        }
+        // plain: endpoint, query, form fields, headers, decoded bodies
+        s.push_str(&format!("endpoint: {}\r\n", self.endpoint));
+        if let Some((_, q)) = url.split_once('?') {
+            let q = q.split('#').next().unwrap_or(q);
+            let lines: Vec<String> = form_pairs(q)
+                .iter()
+                .map(|(k, v)| format!("{k} = {v}"))
+                .collect();
+            section(&mut s, "query", &lines.join("\n"));
+        }
+        let req_dec = rv
+            .and_then(|r| r.req.clone())
+            .or_else(|| self.req_dec.clone());
+        if !self.req_body.is_empty() && looks_form(&self.req_body) {
+            let lines: Vec<String> = form_pairs(&self.req_body)
+                .iter()
+                .map(|(k, v)| {
+                    if k == "edata" && req_dec.is_some() {
+                        format!("edata = ‹encrypted, {} chars — decoded below›", v.len())
+                    } else if v.len() > 200 {
+                        format!(
+                            "{k} = {}… ({} chars)",
+                            &v[..floor_boundary(v, 200)],
+                            v.len()
+                        )
+                    } else {
+                        format!("{k} = {v}")
+                    }
+                })
+                .collect();
+            section(&mut s, "form fields", &lines.join("\n"));
+        }
+        section(&mut s, "request headers", req_h);
+        s.push_str("\r\n── request ");
+        match (&req_dec, self.req_body.is_empty()) {
+            (Some(d), _) => {
+                s.push_str(&format!(
+                    "(decoded JSON, via the game's {}) ──\r\n",
+                    self.req_via
+                ));
+                s.push_str(&crlf(&pretty(d)));
+            }
+            (None, true) => s.push_str("──\r\n(no body)"),
+            (None, false) if looks_form(&self.req_body) => {
+                s.push_str("──\r\n(form fields above; nothing encoded)")
+            }
+            (None, false) => {
+                s.push_str("(sent as plain text) ──\r\n");
+                s.push_str(&crlf(&pretty(&self.req_body)));
+            }
+        }
+        s.push_str("\r\n");
+        section(&mut s, "response headers", res_h);
+        s.push_str("\r\n── response ");
+        let res_dec = rv
+            .and_then(|r| r.res.clone())
+            .or_else(|| self.res_dec.clone());
+        match res_dec {
+            Some(d) => {
+                s.push_str(&format!(
+                    "(decoded JSON, via the game's {}) ──\r\n",
+                    self.res_via
+                ));
+                s.push_str(&crlf(&pretty(&d)));
+            }
+            None if self.res_body.is_empty() => {
+                s.push_str("──\r\n");
+                s.push_str(if self.status.is_none() {
+                    "(waiting)"
+                } else {
+                    "(empty)"
+                });
+            }
+            None if self.kind == ReqKind::File && !looks_text(&self.res_body) => {
+                s.push_str("──\r\n");
+                s.push_str(&format!(
+                    "(a file, {} bytes — see «خام»)",
+                    self.bytes.unwrap_or(0)
+                ));
+            }
+            None if looks_text(&self.res_body) || self.req_dec.is_none() => {
+                s.push_str("(sent as plain text, not encoded) ──\r\n");
+                s.push_str(&crlf(&pretty(&self.res_body)));
+            }
+            None => {
+                s.push_str("──\r\n(not decoded yet — the game's handler has not run; see «خام»)");
+            }
         }
         s
     }
+    fn raw_res_text(&self) -> String {
+        if self.res_body.is_empty() {
+            if self.status.is_none() {
+                "(waiting)"
+            } else {
+                "(empty)"
+            }
+            .into()
+        } else {
+            crlf(&self.res_body)
+        }
+    }
+    /// Plain view, secrets masked (the default).
+    #[cfg(test)]
+    pub fn detail(&self) -> String {
+        self.detail_view(DetailView::Plain, false)
+    }
+}
+
+/// JSON or readable words (not base64 cipher text, not binary).
+fn looks_text(s: &str) -> bool {
+    let t = s.trim_start();
+    t.starts_with('{')
+        || t.starts_with('[')
+        || t.starts_with('"')
+        || (t.contains(' ') && !t.contains('\u{fffd}'))
+}
+
+fn floor_boundary(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn section(s: &mut String, title: &str, body: &str) {
+    if body.trim().is_empty() {
+        return;
+    }
+    s.push_str(&format!("\r\n── {title} ──\r\n"));
+    s.push_str(&crlf(body));
+    s.push_str("\r\n");
 }
 
 pub fn crlf(s: &str) -> String {
@@ -287,6 +533,13 @@ impl Requests {
                     bytes: None,
                     req_body: v.get("body").str().unwrap_or("").to_string(),
                     res_body: String::new(),
+                    req_dec: v.get("dec").str().map(str::to_string),
+                    res_dec: None,
+                    req_via: v.get("via").str().unwrap_or("").to_string(),
+                    res_via: String::new(),
+                    req_headers: v.get("headers").str().unwrap_or("").to_string(),
+                    res_headers: String::new(),
+                    revealed: None,
                 });
                 if self.list.len() > MAX_REQUESTS {
                     self.list.remove(0);
@@ -301,10 +554,69 @@ impl Requests {
                 r.ms = v.get("ms").int();
                 r.bytes = v.get("bytes").int();
                 r.res_body = v.get("body").str().unwrap_or("").to_string();
+                r.res_headers = v.get("headers").str().unwrap_or("").to_string();
+                Some(i)
+            }
+            "resdec" => {
+                let i = self.list.iter().rposition(|r| r.id == id)?;
+                let r = &mut self.list[i];
+                r.res_dec = v.get("body").str().map(str::to_string);
+                r.res_via = v.get("via").str().unwrap_or("").to_string();
+                Some(i)
+            }
+            "revealed" => {
+                let i = self.list.iter().rposition(|r| r.id == id)?;
+                if v.get("ok").bool() != Some(true) {
+                    return None;
+                }
+                let s = |k: &str| v.get(k).str().unwrap_or("").to_string();
+                self.list[i].revealed = Some(Revealed {
+                    url: s("url"),
+                    req: v.get("req").str().map(str::to_string),
+                    res: v.get("res").str().map(str::to_string),
+                    req_headers: s("reqh"),
+                    res_headers: s("resh"),
+                });
                 Some(i)
             }
             _ => None,
         }
+    }
+
+    pub fn by_id(&self, id: i64) -> Option<&Request> {
+        self.list.iter().rev().find(|r| r.id == id)
+    }
+
+    /// The newest request that has its answer (else the newest one).
+    pub fn last(&self) -> Option<&Request> {
+        self.list
+            .iter()
+            .rev()
+            .find(|r| r.status.is_some())
+            .or_else(|| self.list.last())
+    }
+
+    /// The console's `req` list: the newest `n` requests, one line each.
+    pub fn summary(&self, n: usize) -> String {
+        let start = self.list.len().saturating_sub(n);
+        let mut s = String::new();
+        for r in &self.list[start..] {
+            s.push_str(&format!(
+                "#{:<4} {}  {:<7} {:<5} {:<28} {:>6} {:>6}ms{}\r\n",
+                r.id,
+                r.time,
+                r.kind.label(),
+                r.method,
+                r.endpoint,
+                r.status_text(),
+                r.ms_text(),
+                if r.decoded() { "  ·decoded" } else { "" }
+            ));
+        }
+        if s.is_empty() {
+            s.push_str("(no requests yet)\r\n");
+        }
+        s
     }
 
     pub fn visible(&self, filter: &str) -> Vec<usize> {
@@ -327,7 +639,7 @@ impl Requests {
             .iter()
             .map(|r| {
                 format!(
-                    "{{\"id\":{},\"time\":{},\"kind\":{},\"method\":{},\"url\":{},\"endpoint\":{},\"status\":{},\"error\":{},\"ms\":{},\"bytes\":{},\"request\":{},\"response\":{}}}",
+                    "{{\"id\":{},\"time\":{},\"kind\":{},\"method\":{},\"url\":{},\"endpoint\":{},\"status\":{},\"error\":{},\"ms\":{},\"bytes\":{},\"request\":{},\"response\":{},\"request_decoded\":{},\"response_decoded\":{},\"request_headers\":{},\"response_headers\":{}}}",
                     r.id,
                     esc(&r.time),
                     esc(r.kind.label()),
@@ -339,7 +651,11 @@ impl Requests {
                     r.ms.map(|s| s.to_string()).unwrap_or("null".into()),
                     r.bytes.map(|s| s.to_string()).unwrap_or("null".into()),
                     esc(&r.req_body),
-                    esc(&r.res_body)
+                    esc(&r.res_body),
+                    r.req_dec.as_deref().map(esc).unwrap_or("null".into()),
+                    r.res_dec.as_deref().map(esc).unwrap_or("null".into()),
+                    esc(&r.req_headers),
+                    esc(&r.res_headers)
                 )
             })
             .collect();
@@ -766,6 +1082,29 @@ pub fn common_prefix(items: &[String]) -> String {
 pub const LOCAL_COMMANDS: [&str; 4] = ["help", "clear", "history", "eval on"];
 
 /// The built-in guide shown by `help` / the Help button.
+/// A launcher word typed in the console that prints requests.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReqWord {
+    /// `req`: the newest requests, one line each.
+    List,
+    /// `req <n>` / `req #<n>`: request n, decoded, with its answer.
+    One(i64),
+    /// `last`: the newest answered request, decoded, with its answer.
+    Last,
+}
+
+pub fn req_word(input: &str) -> Option<ReqWord> {
+    let t = input.trim();
+    if t == "last" {
+        return Some(ReqWord::Last);
+    }
+    if t == "req" || t == "reqs" {
+        return Some(ReqWord::List);
+    }
+    let rest = t.strip_prefix("req ")?.trim().trim_start_matches('#');
+    rest.parse::<i64>().ok().map(ReqWord::One)
+}
+
 pub const HELP: &str = "\
 Fruitcraft PC · Lua console (debug mode only)
 راهنمای کنسول Lua — فقط در حالت دیباگ
@@ -811,6 +1150,17 @@ HELPERS
 
 LAUNCHER WORDS
   help · clear · history · eval on
+  req            the newest requests with their numbers
+  req <n>        request n in plain text: endpoint, parameters,
+                 headers, decoded JSON request and answer
+  last           the newest answered request, the same way
+
+REQUESTS PANE
+  The game encrypts its API traffic (edata=..., XOR + base64).
+  «متن ساده» shows it decoded: captured before the game's own
+  encryption and after its own decryption, pretty JSON.
+  «خام» shows the raw wire bytes. Tokens, passwords, restore keys
+  and device ids are masked; «Show secrets» reveals them locally.
 
 USEFUL NAMES
   mainPlayer          the parsed player (cards, heroSet, achievements, …)
@@ -1038,13 +1388,104 @@ mod tests {
         assert_eq!(r.list[2].kind, ReqKind::Blocked);
         assert_eq!(r.list[2].health(), 2);
         let det = r.list[0].detail();
-        assert!(det.contains("\"ok\": true") && det.contains("── response ──"));
+        assert!(
+            det.contains("\"ok\": true")
+                && det.contains("── response (sent as plain text, not encoded) ──")
+        );
         assert_eq!(r.visible("buygold"), vec![1]);
         assert_eq!(r.visible("blocked"), vec![2]);
         assert!(json::parse(&r.to_json()).is_ok());
         let csv = r.to_csv();
         assert!(csv.starts_with('\u{feff}'));
         assert_eq!(csv.lines().count(), 4);
+    }
+
+    #[test]
+    fn encoded_traffic_shows_decoded_and_raw() {
+        let mut r = Requests::default();
+        let q = json::parse(r#"{"t":"req","id":7,"time":"10:00:00.100","method":"POST","url":"https://h/player/load?lang=fa&x=a%20b","body":"edata=QUJD%2BZQ%3D%3D&version=2","dec":"{\"udid\":\"***\",\"client\":\"iOS\"}","via":"xorEncrypt","headers":"Content-Type: application/x-www-form-urlencoded\nCookie: sid=***"}"#).unwrap();
+        let a = json::parse(r#"{"t":"res","id":7,"status":200,"ms":88,"bytes":12,"body":"WkFCQ0RFRkc=","headers":"Server: nginx"}"#).unwrap();
+        let d = json::parse(r#"{"t":"resdec","id":7,"via":"xorDecrypt","body":"{\"status\":true,\"data\":{\"avatar_id\":3,\"restore_key\":\"***\"}}"}"#).unwrap();
+        r.apply(&q);
+        r.apply(&a);
+        let before = r.list[0].detail();
+        assert!(before.contains("not decoded yet"), "{before}");
+        assert_eq!(r.apply(&d), Some(0));
+        let req = &r.list[0];
+        assert!(req.decoded());
+        let plain = req.detail_view(DetailView::Plain, false);
+        for want in [
+            "#7  POST https://h/player/load?lang=fa&x=a%20b",
+            "endpoint: player/load",
+            "lang = fa",
+            "x = a b",
+            "edata = ‹encrypted",
+            "version = 2",
+            "Cookie: sid=***",
+            "request (decoded JSON, via the game's xorEncrypt)",
+            "\"client\": \"iOS\"",
+            "response (decoded JSON, via the game's xorDecrypt)",
+            "\"avatar_id\": 3",
+            "Server: nginx",
+            "88 ms",
+        ] {
+            assert!(plain.contains(want), "plain view lacks {want}:\n{plain}");
+        }
+        assert!(!plain.contains("WkFCQ0RFRkc="));
+        let raw = req.detail_view(DetailView::Raw, false);
+        assert!(raw.contains("edata=QUJD%2BZQ%3D%3D&version=2") && raw.contains("WkFCQ0RFRkc="));
+        assert!(!raw.contains("avatar_id"));
+        assert_ne!(plain, raw);
+        // show secrets: the unmasked copy only when asked, never exported
+        let asking = req.detail_view(DetailView::Plain, true);
+        assert!(asking.contains("asking the game"));
+        let v = json::parse(r#"{"t":"revealed","id":7,"ok":true,"url":"https://h/player/load?lang=fa","req":"{\"udid\":\"DEV-1\"}","res":"{\"data\":{\"restore_key\":\"RK-77\"}}","reqh":"Cookie: sid=S-9","resh":""}"#).unwrap();
+        assert_eq!(r.apply(&v), Some(0));
+        let shown = r.list[0].detail_view(DetailView::Plain, true);
+        assert!(
+            shown.contains("DEV-1")
+                && shown.contains("RK-77")
+                && shown.contains("sid=S-9")
+                && shown.contains("SHOWN")
+        );
+        assert!(!r.list[0]
+            .detail_view(DetailView::Plain, false)
+            .contains("RK-77"));
+        let ex = r.to_json();
+        let parsed = json::parse(&ex).unwrap();
+        let e0 = &parsed.arr()[0];
+        assert!(e0
+            .get("response_decoded")
+            .str()
+            .unwrap()
+            .contains("avatar_id"));
+        assert!(!e0.get("response").str().unwrap().contains("avatar_id"));
+        assert!(!ex.contains("RK-77") && !ex.contains("DEV-1"));
+        assert!(r.summary(5).contains("#7") && r.summary(5).contains("decoded"));
+        assert_eq!(r.last().map(|x| x.id), Some(7));
+    }
+
+    #[test]
+    fn console_request_words_and_forms() {
+        assert_eq!(req_word("req"), Some(ReqWord::List));
+        assert_eq!(req_word(" req 12 "), Some(ReqWord::One(12)));
+        assert_eq!(req_word("req #3"), Some(ReqWord::One(3)));
+        assert_eq!(req_word("last"), Some(ReqWord::Last));
+        assert_eq!(req_word("req x"), None);
+        assert_eq!(req_word("required = 1"), None);
+        assert_eq!(req_word("mainPlayer.last"), None);
+        assert_eq!(
+            form_pairs("a=1&b=x%2By+z&c="),
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "x+y z".to_string()),
+                ("c".to_string(), String::new())
+            ]
+        );
+        assert_eq!(url_unescape("%E2%9C%93%", false), "✓%");
+        assert!(looks_form("edata=Q%3D&version=2"));
+        assert!(!looks_form("{\"a\":1}"));
+        assert!(!looks_form("hello world"));
     }
 
     #[test]
