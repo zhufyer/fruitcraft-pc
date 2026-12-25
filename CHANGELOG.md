@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.2.4 - debug workbench (debug mode only)
+
+Pre-release (branch `v0.2.4`). Normal (non-debug) mode is unchanged.
+
+**One window, three columns** (opens with the game when `debug.config` has
+`enabled = 1` and `console = 1`; the theme is the launcher's own)
+* **LEFT – Lua console**: built-in guide (`help`), history (Up / Down, kept in
+  `fruitcraft-console-history.txt`), Tab completion of globals, table members,
+  class methods and `Data.*` catalogs, helpers `dump`, `keys`, `scene`,
+  `snapshot`, `find`. The guide is re-flowed to the console column when it is
+  shown (long lines wrap with a hanging indent instead of scrolling sideways). Eval / modify runs in the local game process only and is
+  OFF by default (`lua_console = 0`; the console's button or `eval on` turns it
+  on and writes the file).
+* **CENTER – the game**: the engine's window is re-parented into the column as
+  a child window, its aspect ratio kept; if Windows refuses, it is docked over
+  the column instead and the header says so.
+* **RIGHT – inspector**: Live requests (time, type READ / WRITE / REPLAY /
+  BLOCKED, method, endpoint, status, duration; colour badges; pretty JSON
+  detail; copy; repeat for read endpoints), Table (profile snapshot lists, the
+  game's `Data.*` catalogs, `mainPlayer` models; sortable by column,
+  filterable, with the game's own pictures), Tools (re-sync the profile
+  snapshot, fetch fresh data through the game's own `player/load`, export JSON
+  / CSV into `exports\`, clear cache, open the save folder, scene list).
+
+**Transport and safety**
+* 127.0.0.1 only: the launcher listens on a random port and gives the game a
+  random 128-bit token per session; a connection without it is dropped. The
+  token is never logged.
+* Server side read-only: the workbench only repeats the game's own read
+  endpoints, unchanged (no forged or modified game-state, purchase or reward
+  requests). While console code runs (or a function it defined is on the
+  stack) any request to another endpoint is refused and listed as BLOCKED.
+* Tests: Rust unit tests for the protocol, request list, tables, history,
+  completion and layout; Lua tests for the bridge with a fake socket (hello and
+  token, events, eval off/on, guard, completion, tables, fetch fresh); Windows
+  smoke drives the workbench and screenshots each pane.
+
 ## v0.2.3 - game window modes and sizes, profile delete, buildings / achievements / resources
 
 Pre-release (branch `v0.2.3`).

@@ -23,6 +23,7 @@ mod account;
 mod art;
 mod debugcfg;
 mod debuglog;
+mod devbridge;
 mod geom;
 mod graphics;
 mod json;

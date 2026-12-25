@@ -838,6 +838,656 @@ local function snapshot_soon(reason, delay)
 end
 
 -- ---------------------------------------------------------------------------
+-- Debug workbench bridge (debug mode only; nothing here runs otherwise).
+-- The launcher listens on 127.0.0.1 and passes FRUITCRAFT_DEVBRIDGE_PORT and a
+-- random FRUITCRAFT_DEVBRIDGE_TOKEN; the bootstrap connects as a client
+-- (LuaSocket, non-blocking, polled every frame) and speaks one JSON object
+-- per line: request / response events for the inspector, answers to the
+-- console (eval, completion) and to the inspector's tools (tables, scenes,
+-- re-sync, fetch fresh data, clear cache).
+--
+-- Server side read-only: the workbench only repeats the game's own READ
+-- requests (READ_ENDPOINTS, the same list as the launcher's), unchanged.
+-- While console code runs (or a function it defined is on the stack) any
+-- request to another endpoint is refused and reported as BLOCKED. Once Lua
+-- eval is on, the guard covers the whole game process until it exits
+-- (server_lock): every non-read request is BLOCKED at the network layer
+-- whoever sends it (a game function the console scheduled with a timer, a
+-- listener it added, ...), network.upload is refused, network.download only
+-- fetches plain files, and LuaSocket connections may only reach 127.0.0.1 or
+-- (chat) subscribe/keep-alive, never publish. The wrappers hide their
+-- originals from debug.getupvalue / setupvalue.
+-- Lua eval runs in this local game process only and is off unless the
+-- launcher turned it on (debug.config lua_console = 1 or the console button).
+-- ---------------------------------------------------------------------------
+local BRIDGE
+local console_depth = 0
+local server_lock = false -- set for the rest of this process once Lua eval is on
+local GUARDED = setmetatable({}, { __mode = "k" }) -- guard functions hidden from debug.*upvalue
+local dgetinfo = debug.getinfo
+local READ_ENDPOINTS = {}
+for _, e in ipairs({ "player/load", "player/getplayerinfo", "cards/cardsjsonexport", "cards/fruitsjsonexport",
+  "cards/heroitemsjsonexport", "device/constants", "error/messages", "message/systemmessages",
+  "store/getshopitems", "ranking/global", "ranking/league", "ranking/leaguehistory", "ranking/local",
+  "ranking/rising", "ranking/tribe", "tribe/members", "tribe/find", "tribe/recommended" }) do
+  READ_ENDPOINTS[e] = true
+end
+
+local function endpoint_of(url)
+  local s = tostring(url)
+  local path = s:match("^%a[%w+.-]*://[^/]*(/[^?#]*)") or s:match("^([^?#]*)") or s
+  local a, b = path:match("([^/]+)/([^/]+)/*$")
+  if a then return (a .. "/" .. b):lower() end
+  return (path:match("([^/]+)/*$") or path):lower()
+end
+local function is_read(url) return READ_ENDPOINTS[endpoint_of(url)] == true end
+-- a GET of a plain file (picture, sound, ...) rather than an API endpoint
+local FILE_EXT = { png = true, jpg = true, jpeg = true, gif = true, webp = true, mp3 = true, ogg = true, wav = true,
+  m4a = true, ttf = true, otf = true, json = true, txt = true, zip = true }
+local function plain_file(url, method)
+  local m = tostring(method or "GET"):upper()
+  if m ~= "GET" then return false end
+  local s = tostring(url)
+  local path = s:match("^%a[%w+.-]*://[^/]*(/[^?#]*)") or s:match("^([^?#]*)") or s
+  if s:find("?", 1, true) then return false end
+  local ext = path:match("%.([%w]+)$")
+  return ext ~= nil and FILE_EXT[ext:lower()] == true
+end
+_G.fruitcraftIsReadRequest = is_read
+
+-- true when console code (or a function it defined) is running
+local function from_console()
+  if console_depth > 0 then return true end
+  for level = 2, 40 do
+    local ok, info = pcall(dgetinfo, level, "S")
+    if not ok or not info then break end
+    if info.source == "=console" then return true end
+  end
+  return false
+end
+
+local function now_text()
+  local ms = 0
+  local okt, t = pcall(system.getTimer)
+  if okt and type(t) == "number" then ms = math.floor(t) % 1000 end
+  return os.date("%H:%M:%S") .. string.format(".%03d", ms)
+end
+
+local function clock_ms()
+  local okt, t = pcall(system.getTimer)
+  if okt and type(t) == "number" then return t end
+  return os.clock() * 1000
+end
+
+local function bridge_close(why)
+  if not BRIDGE then return end
+  pcall(function() BRIDGE.sock:close() end)
+  BRIDGE = nil
+  fclog("bridge", "closed: " .. tostring(why))
+end
+
+local function bridge_flush()
+  local b = BRIDGE
+  if not b then return end
+  while b.out[1] do
+    local s = b.out[1]
+    local last, err, partial = b.sock:send(s, b.sent + 1)
+    last = last or partial or b.sent
+    if last >= #s then
+      table.remove(b.out, 1)
+      b.queued = b.queued - #s
+      b.sent = 0
+    else
+      b.sent = last
+      if err == "closed" then bridge_close("send: closed") end
+      return
+    end
+  end
+end
+
+local function bsend(t)
+  local b = BRIDGE
+  if not b then return end
+  local line = json_encode(t) .. "\n"
+  if b.queued + #line > 64 * 1024 * 1024 then return end -- the launcher stopped reading
+  b.out[#b.out + 1] = line
+  b.queued = b.queued + #line
+  bridge_flush()
+end
+
+-- turns the whole-process server lock on (Lua eval on); never turned off
+local function lock_server(why)
+  if server_lock then return end
+  server_lock = true
+  fclog("bridge", "server side locked read-only for this game session (" .. tostring(why) .. ")")
+  bsend({ t = "lock", why = tostring(why) })
+end
+
+-- minimal JSON reader for the launcher's commands (flat objects)
+local function decode_flat(s)
+  local i, n = 1, #s
+  local function ws() i = s:find("[^ \t\r\n]", i) or n + 1 end
+  local function str()
+    local out = {}
+    i = i + 1
+    while i <= n do
+      local c = s:sub(i, i)
+      if c == '"' then i = i + 1 return table.concat(out) end
+      if c == "\\" then
+        local e = s:sub(i + 1, i + 1)
+        if e == "u" then
+          local cp = tonumber(s:sub(i + 2, i + 5), 16) or 63
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(i + 6, i + 7) == "\\u" then
+            local lo = tonumber(s:sub(i + 8, i + 11), 16) or 0xDC00
+            cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
+            i = i + 6
+          end
+          if cp < 0x80 then out[#out + 1] = string.char(cp)
+          elseif cp < 0x800 then out[#out + 1] = string.char(0xC0 + math.floor(cp / 64), 0x80 + cp % 64)
+          elseif cp < 0x10000 then
+            out[#out + 1] = string.char(0xE0 + math.floor(cp / 4096), 0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
+          else
+            out[#out + 1] = string.char(0xF0 + math.floor(cp / 262144), 0x80 + math.floor(cp / 4096) % 64,
+              0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
+          end
+          i = i + 6
+        else
+          local map = { n = "\n", r = "\r", t = "\t", b = "\b", f = "\f" }
+          out[#out + 1] = map[e] or e
+          i = i + 2
+        end
+      else
+        local j = s:find('[\\"]', i) or n + 1
+        out[#out + 1] = s:sub(i, j - 1)
+        i = j
+      end
+    end
+    return nil
+  end
+  ws()
+  if s:sub(i, i) ~= "{" then return nil end
+  i = i + 1
+  local obj = {}
+  while true do
+    ws()
+    local c = s:sub(i, i)
+    if c == "}" then return obj end
+    if c == "," then i = i + 1 ws() c = s:sub(i, i) end
+    if c ~= '"' then return nil end
+    local k = str()
+    ws()
+    if s:sub(i, i) ~= ":" then return nil end
+    i = i + 1
+    ws()
+    c = s:sub(i, i)
+    local v
+    if c == '"' then v = str()
+    elseif s:sub(i, i + 3) == "true" then v = true i = i + 4
+    elseif s:sub(i, i + 4) == "false" then v = false i = i + 5
+    elseif s:sub(i, i + 3) == "null" then v = nil i = i + 4
+    else
+      local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", i)
+      if not num or num == "" then return nil end
+      v = tonumber(num)
+      i = i + #num
+    end
+    if k == nil then return nil end
+    obj[k] = v
+  end
+end
+_G.fruitcraftDecodeFlat = decode_flat
+
+-- readable view of a value (console results, dump())
+local function dump(v, depth, indent, seen)
+  depth = depth or 2
+  indent = indent or ""
+  seen = seen or {}
+  local t = type(v)
+  if t == "string" then return string.format("%q", v) end
+  if t ~= "table" then return tostring(v) end
+  if seen[v] then return "<cycle " .. tostring(v) .. ">" end
+  local keys = {}
+  for k in pairs(v) do keys[#keys + 1] = k end
+  if depth <= 0 then return "{… " .. #keys .. " keys}" end
+  seen[v] = true
+  pcall(table.sort, keys, function(a, b)
+    local ta, tb = type(a), type(b)
+    if ta ~= tb then return ta < tb end
+    if ta == "number" or ta == "string" then return a < b end
+    return tostring(a) < tostring(b)
+  end)
+  local parts = {}
+  for idx, k in ipairs(keys) do
+    if idx > 200 then parts[#parts + 1] = indent .. "  … " .. (#keys - 200) .. " more" break end
+    local ks = (type(k) == "string" and k:match("^[%a_][%w_]*$")) and k or ("[" .. dump(k, 0, "", seen) .. "]")
+    parts[#parts + 1] = indent .. "  " .. ks .. " = " .. dump(rawget(v, k), depth - 1, indent .. "  ", seen)
+  end
+  seen[v] = nil
+  local mt = getmetatable(v)
+  local cls = type(mt) == "table" and type(rawget(mt, "__index")) == "table" and " -- has a class (keys(x) lists it)" or ""
+  if #parts == 0 then return "{}" .. cls end
+  return "{\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "}" .. cls
+end
+
+local function members(t, out)
+  local seen, depth = {}, 0
+  while type(t) == "table" and depth < 6 and not seen[t] do
+    seen[t] = true
+    for k, v in pairs(t) do
+      if type(k) == "string" and out[k] == nil then out[k] = type(v) end
+    end
+    local mt = getmetatable(t)
+    local idx = type(mt) == "table" and rawget(mt, "__index") or nil
+    t = type(idx) == "table" and idx or nil
+    depth = depth + 1
+  end
+  return out
+end
+
+local DATA_PROXY = setmetatable({}, {
+  __index = function(_, k) return package.loaded["Data." .. tostring(k)] end,
+})
+
+local HELPERS = {}
+local console_env = setmetatable({}, {
+  __index = function(_, k)
+    local h = HELPERS[k]
+    if h ~= nil then return h end
+    local g = _G[k]
+    if g ~= nil then return g end
+    if k == "Data" then return DATA_PROXY end
+    return nil
+  end,
+  __newindex = function(_, k, v) _G[k] = v end,
+})
+
+HELPERS.dump = function(x, depth) return dump(x, depth or 2) end
+HELPERS.keys = function(x)
+  local list = {}
+  for k, ty in pairs(members(x, {})) do list[#list + 1] = k .. " (" .. ty .. ")" end
+  table.sort(list)
+  return table.concat(list, "\n")
+end
+HELPERS.scene = function()
+  local okc, composer = pcall(require, "composer")
+  if not okc then return "composer not loaded" end
+  return "scene " .. tostring(composer.getSceneName("current")) .. ", overlay " .. tostring(composer.getSceneName("overlay"))
+end
+HELPERS.snapshot = function() return write_snapshot("console") end
+HELPERS.find = function(text)
+  text = tostring(text or ""):lower()
+  local hits = {}
+  for k in pairs(_G) do if type(k) == "string" and k:lower():find(text, 1, true) then hits[#hits + 1] = k end end
+  for k in pairs(package.loaded) do
+    if type(k) == "string" and k:match("^Data%.") and k:lower():find(text, 1, true) then hits[#hits + 1] = k end
+  end
+  table.sort(hits)
+  return table.concat(hits, "\n")
+end
+
+local function resolve(path)
+  if type(path) ~= "string" or path == "" then return nil end
+  if path:match("^Data%.[%w_]+$") and package.loaded[path] ~= nil then return package.loaded[path] end
+  local v = console_env
+  for part in path:gmatch("[^%.:]+") do
+    if type(v) ~= "table" then return nil end
+    local ok, x = pcall(function() return v[part] end)
+    if not ok then return nil end
+    v = x
+  end
+  return v
+end
+
+local LUA_WORDS = { "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
+  "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while" }
+
+local function complete(text)
+  local chain = tostring(text or ""):match("[%w_%.:]*$") or ""
+  local base, last = chain:match("^(.*)[%.:]([%w_]*)$")
+  local names = {}
+  if base then
+    local obj = resolve(base)
+    if type(obj) == "table" then members(obj, names) end
+    if base == "Data" then
+      for k in pairs(package.loaded) do
+        if type(k) == "string" and k:match("^Data%.[%w_]+$") then names[k:sub(6)] = "table" end
+      end
+    end
+  else
+    last = chain
+    members(_G, names)
+    for k, v in pairs(HELPERS) do names[k] = type(v) end
+    names.Data = names.Data or "table"
+    for _, w in ipairs(LUA_WORDS) do names[w] = names[w] or "keyword" end
+  end
+  local items = {}
+  for k, ty in pairs(names) do
+    if k:sub(1, #last) == last then items[#items + 1] = k .. (ty == "function" and "(" or "") end
+  end
+  if #items == 0 then
+    local low = last:lower()
+    for k, ty in pairs(names) do
+      if k:lower():sub(1, #low) == low then items[#items + 1] = k .. (ty == "function" and "(" or "") end
+    end
+  end
+  table.sort(items)
+  while #items > 80 do table.remove(items) end
+  return chain, items
+end
+
+local function run_eval(code)
+  local out = {}
+  local function cprint(...)
+    local parts = {}
+    for i = 1, select("#", ...) do parts[#parts + 1] = tostring((select(i, ...))) end
+    out[#out + 1] = table.concat(parts, "\t")
+  end
+  local fn, err = loadstring("return " .. code, "=console")
+  if not fn then fn, err = loadstring(code, "=console") end
+  if not fn then return false, out, nil, tostring(err) end
+  setfenv(fn, console_env)
+  local old_print = _G.print
+  _G.print = cprint
+  console_depth = console_depth + 1
+  local res = { n = 0 }
+  local function pack(...) res = { n = select("#", ...), ... } end
+  pack(pcall(fn))
+  console_depth = console_depth - 1
+  _G.print = old_print
+  if not res[1] then return false, out, nil, tostring(res[2]) end
+  local vals = {}
+  for i = 2, res.n do vals[#vals + 1] = dump(res[i], 2) end
+  return true, out, (#vals > 0) and table.concat(vals, ",\n") or nil, nil
+end
+
+-- tables for the inspector
+local asset_seen = {}
+local function asset_exists(p)
+  if asset_seen[p] == nil then
+    local f = io.open(ROOT .. "/" .. p, "rb")
+    asset_seen[p] = f ~= nil
+    if f then f:close() end
+  end
+  return asset_seen[p]
+end
+
+local function image_for(rec)
+  local base = package.loaded["Data.BaseCards"]
+  local fruits = package.loaded["Data.BaseFruits"]
+  local src = rec
+  local bid = tonumber(field(rec, "baseId", "base_card_id"))
+  if bid and type(base) == "table" and type(base[bid]) == "table" then src = base[bid] end
+  local cands = {}
+  if field(src, "fruitId") then
+    local ic = icon_for(src, fruits)
+    if ic then cands[#cands + 1] = ic end
+  end
+  for _, key in ipairs({ "smallImage", "icon", "image", "picture" }) do
+    local v = field(src, key)
+    if type(v) == "string" and v ~= "" then
+      v = v:gsub("^Assets[^/]*/", "")
+      if not v:find("%.png$") then v = v .. ".png" end
+      cands[#cands + 1] = "Assets-SD/" .. v
+      cands[#cands + 1] = "Assets-SD/Cards/" .. v
+    end
+  end
+  local aid = tonumber(field(src, "avatar_id"))
+  if aid then cands[#cands + 1] = string.format("Assets-SD/Avatars/Avatar%d.png", aid) end
+  for _, c in ipairs(cands) do if asset_exists(c) then return c end end
+  return ""
+end
+
+local function sort_keys(list)
+  pcall(table.sort, list, function(a, b)
+    local ta, tb = type(a[1]), type(b[1])
+    if ta ~= tb then return ta == "number" end
+    if ta == "number" or ta == "string" then return a[1] < b[1] end
+    return tostring(a[1]) < tostring(b[1])
+  end)
+end
+
+local function build_table(source)
+  local t = resolve(source)
+  if type(t) ~= "table" then
+    return { columns = { "value" }, rows = { { tostring(t) } }, images = { "" }, note = "not a table" }
+  end
+  local list, recs, n = {}, 0, 0
+  for k, v in pairs(t) do
+    n = n + 1
+    if type(v) == "table" then recs = recs + 1 end
+    list[#list + 1] = { k, v }
+  end
+  sort_keys(list)
+  local columns, rows, images = { "key" }, {}, {}
+  local note = n .. " entries"
+  if recs > 0 and recs * 2 >= n then
+    local count = {}
+    for _, kv in ipairs(list) do
+      if type(kv[2]) == "table" then
+        for fk, fv in pairs(kv[2]) do
+          local ft = type(fv)
+          if type(fk) == "string" and (ft == "string" or ft == "number" or ft == "boolean") then
+            count[fk] = (count[fk] or 0) + 1
+          end
+        end
+      end
+    end
+    local first = { id = 1, name = 2, level = 3, power = 4, rarity = 5 }
+    local cols = {}
+    for k in pairs(count) do cols[#cols + 1] = k end
+    table.sort(cols, function(a, b)
+      local pa, pb = first[a] or 99, first[b] or 99
+      if pa ~= pb then return pa < pb end
+      if count[a] ~= count[b] then return count[a] > count[b] end
+      return a < b
+    end)
+    local base = package.loaded["Data.BaseCards"]
+    local with_base = false
+    for _, kv in ipairs(list) do
+      if type(kv[2]) == "table" and field(kv[2], "baseId", "base_card_id") and not field(kv[2], "name") then with_base = true break end
+    end
+    if with_base then columns[#columns + 1] = "base name" end
+    for i = 1, math.min(#cols, 22) do columns[#columns + 1] = cols[i] end
+    for _, kv in ipairs(list) do
+      if #rows >= 5000 then note = note .. " (first 5000 shown)" break end
+      local rec = kv[2]
+      if type(rec) == "table" then
+        local row = { type(kv[1]) == "number" and kv[1] or tostring(kv[1]) }
+        for c = 2, #columns do
+          local name = columns[c]
+          local v
+          if name == "base name" then
+            local b = type(base) == "table" and base[tonumber(field(rec, "baseId", "base_card_id")) or -1]
+            v = plain(field(b, "name"))
+          else
+            v = plain(rawget(rec, name))
+          end
+          if v == nil then v = "" end
+          row[#row + 1] = v
+        end
+        rows[#rows + 1] = row
+        images[#images + 1] = image_for(rec)
+      end
+    end
+  else
+    columns = { "key", "type", "value" }
+    for _, kv in ipairs(list) do
+      if #rows >= 5000 then break end
+      local v = kv[2]
+      local shown = plain(v)
+      if shown == nil then shown = (type(v) == "table") and dump(v, 0) or tostring(v) end
+      rows[#rows + 1] = { type(kv[1]) == "number" and kv[1] or tostring(kv[1]), type(v), shown }
+      images[#images + 1] = ""
+    end
+  end
+  return { columns = columns, rows = rows, images = images, note = note }
+end
+
+local function table_sources()
+  local items = { "mainPlayer", "mainPlayer.cards", "mainPlayer.heroSet", "mainPlayer.achievements", "mainPlayer.tribe" }
+  local data = {}
+  for name, mod in pairs(package.loaded) do
+    if type(name) == "string" and name:match("^Data%.[%w_]+$") and type(mod) == "table" then data[#data + 1] = name end
+  end
+  table.sort(data)
+  for _, d in ipairs(data) do items[#items + 1] = d end
+  return items
+end
+
+local function scene_list()
+  local items, seen = {}, {}
+  for name in pairs(package.loaded) do
+    if type(name) == "string" and name:match("^Scenes%.") then seen[name] = true end
+  end
+  local okl, lfs = pcall(require, "lfs")
+  if okl and type(lfs) == "table" and lfs.dir then
+    local okd, iter, state = pcall(lfs.dir, ROOT)
+    if okd then
+      for f in iter, state do
+        local s = type(f) == "string" and f:match("^(Scenes%.[%w_%.]+)%.lu$")
+        if s then seen[s] = true end
+      end
+    end
+  end
+  for s in pairs(seen) do items[#items + 1] = s end
+  table.sort(items)
+  local cur, over = "", ""
+  local okc, composer = pcall(require, "composer")
+  if okc and type(composer) == "table" then
+    cur = tostring(composer.getSceneName("current") or "")
+    over = tostring(composer.getSceneName("overlay") or "")
+  end
+  return cur, over, items
+end
+
+local function clear_cache()
+  local removed, kept = 0, 0
+  local okl, lfs = pcall(require, "lfs")
+  if not okl or type(lfs) ~= "table" then return 0, "lfs missing" end
+  for _, base in ipairs({ system.TemporaryDirectory, system.CachesDirectory }) do
+    if base ~= nil then
+      local okp, dir = pcall(system.pathForFile, "", base)
+      if okp and type(dir) == "string" and dir ~= "" then
+        dir = dir:gsub("[/\\]+$", "")
+        local okd, iter, state = pcall(lfs.dir, dir)
+        if okd then
+          for f in iter, state do
+            if f ~= "." and f ~= ".." then
+              local p = dir .. "/" .. f
+              local attr = lfs.attributes and lfs.attributes(p, "mode")
+              if attr ~= "directory" and os.remove(p) then removed = removed + 1 else kept = kept + 1 end
+            end
+          end
+        end
+      end
+    end
+  end
+  return removed, kept .. " kept"
+end
+
+local bridge_replay -- set by the network wrapper below
+local HANDLERS = {}
+HANDLERS.ping = function(c) bsend({ t = "pong", seq = c.seq }) end
+HANDLERS.evalon = function(c)
+  BRIDGE.eval = true
+  lock_server("Lua eval turned on")
+  fclog("bridge", "Lua eval turned on by the launcher")
+  bsend({ t = "evalon", seq = c.seq })
+end
+HANDLERS.eval = function(c)
+  if not BRIDGE.eval then
+    bsend({ t = "evalres", seq = c.seq, ok = false, err = "Lua eval is off (debug.config: lua_console = 0)" })
+    return
+  end
+  local ok, out, ret, err = run_eval(tostring(c.code or ""))
+  for i, l in ipairs(out) do out[i] = mask(l) end
+  bsend({ t = "evalres", seq = c.seq, ok = ok, out = out, ret = ret and mask(ret) or nil, err = err and mask(err) or nil })
+end
+HANDLERS.complete = function(c)
+  local target, items = complete(c.text)
+  bsend({ t = "completions", seq = c.seq, target = target, items = items })
+end
+HANDLERS.sources = function(c) bsend({ t = "sources", seq = c.seq, items = table_sources() }) end
+HANDLERS.table = function(c)
+  local tb = build_table(tostring(c.source or ""))
+  for _, row in ipairs(tb.rows) do
+    for i, v in ipairs(row) do if type(v) == "string" then row[i] = mask(v) end end
+  end
+  tb.t, tb.seq, tb.source = "table", c.seq, c.source
+  bsend(tb)
+end
+HANDLERS.resync = function(c)
+  local ok, res = pcall(write_snapshot, "workbench")
+  bsend({ t = "done", seq = c.seq, what = "resync", ok = ok and res == true, note = ok and "" or tostring(res) })
+end
+HANDLERS.refetch = function(c)
+  local ok, note = false, "not ready"
+  if bridge_replay then ok, note = bridge_replay(tostring(c.endpoint or "player/load")) end
+  bsend({ t = "done", seq = c.seq, what = "refetch", ok = ok, note = note })
+end
+HANDLERS.scenes = function(c)
+  local cur, over, items = scene_list()
+  bsend({ t = "scenes", seq = c.seq, current = cur, overlay = over, items = items })
+end
+HANDLERS.clearcache = function(c)
+  local n, note = clear_cache()
+  bsend({ t = "done", seq = c.seq, what = "clearcache", ok = true, note = n .. " file(s) removed, " .. tostring(note) })
+end
+
+local function bridge_poll()
+  local b = BRIDGE
+  if not b then return end
+  bridge_flush()
+  if not BRIDGE then return end
+  for _ = 1, 20 do
+    local line, err, partial = b.sock:receive("*l")
+    if line then
+      line = b.buf .. line
+      b.buf = ""
+      local cmd = decode_flat(line)
+      local h = cmd and HANDLERS[cmd.t]
+      if h then
+        local ok, e = pcall(h, cmd)
+        if not ok then bsend({ t = "error", seq = cmd.seq, err = mask(tostring(e)) }) end
+      end
+      if not BRIDGE then return end
+    else
+      if partial and partial ~= "" then b.buf = b.buf .. partial end
+      if err == "closed" then bridge_close("closed by the launcher") end
+      return
+    end
+  end
+end
+_G.fruitcraftBridgePoll = bridge_poll -- tests
+
+do
+  local port = tonumber(getenv("FRUITCRAFT_DEVBRIDGE_PORT") or "")
+  local token = getenv("FRUITCRAFT_DEVBRIDGE_TOKEN")
+  if DEBUG.enabled and port and token and #token >= 16 then
+    local oks, socket = pcall(require, "socket")
+    if oks and type(socket) == "table" and type(socket.tcp) == "function" then
+      local s = socket.tcp()
+      s:settimeout(2)
+      local okc, err = s:connect("127.0.0.1", port)
+      if okc then
+        s:settimeout(0)
+        pcall(s.setoption, s, "tcp-nodelay", true)
+        BRIDGE = { sock = s, out = {}, sent = 0, queued = 0, buf = "", eval = getenv("FRUITCRAFT_LUA_EVAL") == "1" }
+        bsend({ t = "hello", token = token, version = 1, lua = _VERSION,
+          profile = tonumber(getenv("FRUITCRAFT_PROFILE") or ""), server = plain(rawget(_G, "_serverType")) })
+        Runtime:addEventListener("enterFrame", bridge_poll)
+        fclog("bridge", "connected to the workbench on 127.0.0.1:" .. port .. " (Lua eval " .. (BRIDGE.eval and "on" or "off") .. ")")
+        if BRIDGE.eval then lock_server("lua_console = 1") end
+      else
+        fclog("bridge", "cannot connect to 127.0.0.1:" .. port .. ": " .. tostring(err))
+      end
+    else
+      fclog("bridge", "LuaSocket not available: " .. tostring(socket))
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
 -- Diagnostics: runtime errors, every request (debug), player/load (snapshot,
 -- server-down hint), an empty stage.
 -- ---------------------------------------------------------------------------
@@ -863,15 +1513,33 @@ if type(network) == "table" and type(network.request) == "function" then
   local failures = 0
   local schema_logged = false
   local seq = 0
+  -- the game's last read requests (memory only), repeated unchanged by the
+  -- workbench's "fetch fresh data"
+  local last_reads = {}
   network.request = function(url, method, listener, params)
     local u = tostring(url)
+    if BRIDGE and not is_read(u) and (from_console() or (server_lock and not plain_file(u, method))) then
+      seq = seq + 1
+      fclog("bridge", "BLOCKED (" .. (server_lock and "session read-only" or "console code") .. ", not a read endpoint): "
+        .. tostring(method) .. " " .. endpoint_of(u))
+      dlog("ERROR", "BLOCKED console request " .. tostring(method) .. " " .. u)
+      bsend({ t = "blocked", id = seq, time = now_text(), method = tostring(method or "GET"), url = mask(u) })
+      return nil
+    end
     local is_load = u:find("player/load", 1, true) ~= nil
     local net_debug = DEBUG_LOG and DEBUG.network
-    if not is_load and not net_debug then
+    if not is_load and not net_debug and not BRIDGE then
       return orig_request(url, method, listener, params)
     end
     seq = seq + 1
     local n = seq
+    local started = clock_ms()
+    if BRIDGE then
+      if is_read(u) then last_reads[endpoint_of(u)] = { url = url, method = method, params = params } end
+      local body = type(params) == "table" and params.body or nil
+      bsend({ t = "req", id = n, time = now_text(), method = tostring(method or "GET"), url = mask(u),
+        body = body ~= nil and mask(tostring(body)):sub(1, 65536) or nil })
+    end
     if net_debug then
       local line = string.format("#%d %s %s", n, tostring(method), u)
       if DEBUG.network_bodies and type(params) == "table" and params.body ~= nil then
@@ -880,6 +1548,12 @@ if type(network) == "table" and type(network.request) == "function" then
       dlog("NET>", line)
     end
     local function watched(event)
+      if BRIDGE then
+        local resp = event and event.response
+        local text = type(resp) == "string" and resp or (resp ~= nil and ("<" .. type(resp) .. ">") or "")
+        bsend({ t = "res", id = n, status = tonumber(event and event.status) or -1, error = (event and event.isError) and true or false,
+          ms = math.floor(clock_ms() - started + 0.5), bytes = #text, body = mask(text):sub(1, 262144) })
+      end
       if net_debug then
         local line = string.format("#%d %s status=%s%s %s", n, u, tostring(event and event.status),
           (event and event.isError) and " ERROR" or "",
@@ -941,8 +1615,156 @@ if type(network) == "table" and type(network.request) == "function" then
     end
     return orig_request(url, method, watched, params)
   end
+  -- repeats the game's own last read request of an endpoint, unchanged; the
+  -- answer goes to the workbench only (a player/load answer also refreshes the
+  -- buildings data and the profile snapshot)
+  bridge_replay = function(ep)
+    local r = last_reads[ep]
+    if not r then return false, "the game has not sent " .. tostring(ep) .. " yet" end
+    if not is_read(r.url) then return false, "not a read endpoint" end
+    seq = seq + 1
+    local n = seq
+    local started = clock_ms()
+    local u = tostring(r.url)
+    local body = type(r.params) == "table" and r.params.body or nil
+    bsend({ t = "req", id = n, replay = true, time = now_text(), method = tostring(r.method or "GET"), url = mask(u),
+      body = body ~= nil and mask(tostring(body)):sub(1, 65536) or nil })
+    fclog("bridge", "fetch fresh: repeating the game's " .. ep .. " request")
+    orig_request(r.url, r.method, function(event)
+      local resp = event and event.response
+      local text = type(resp) == "string" and resp or ""
+      bsend({ t = "res", id = n, status = tonumber(event and event.status) or -1, error = (event and event.isError) and true or false,
+        ms = math.floor(clock_ms() - started + 0.5), bytes = #text, body = mask(text):sub(1, 262144) })
+      fclog("bridge", "fetch fresh " .. ep .. ": status " .. tostring(event and event.status))
+      if ep == "player/load" and event and not event.isError then
+        local okj, json = pcall(require, "json")
+        if okj and type(json) == "table" then
+          local okd, data = pcall(json.decode, text)
+          if okd and type(data) == "table" and type(data.data) == "table" then last_load = data.data end
+        end
+        snapshot_soon("fetch fresh", 300)
+      end
+    end, r.params)
+    return true, "sent " .. ep
+  end
 else
   fclog("WARN", "network library not available")
+end
+
+-- Debug session only: the read-only guard at the network layer (see the
+-- bridge header). network.request is guarded above; here network.upload,
+-- network.download, LuaSocket and the debug library's upvalue access.
+if BRIDGE then
+  local seqb = 0
+  local function blocked(kind, method, u, why)
+    seqb = seqb + 1
+    fclog("bridge", "BLOCKED (" .. why .. "): " .. kind .. " " .. tostring(method) .. " " .. endpoint_of(u))
+    bsend({ t = "blocked", id = 1000000 + seqb, time = now_text(), method = tostring(method or kind), url = mask(tostring(u)) })
+  end
+  local function guarded_now() return server_lock or from_console() end
+  if type(network) == "table" then
+    if type(network.request) == "function" then GUARDED[network.request] = true end
+    if bridge_replay then GUARDED[bridge_replay] = true end
+    local up = network.upload
+    if type(up) == "function" then
+      network.upload = function(url, method, ...)
+        if guarded_now() then return blocked("upload", method, url, "uploads are off while the console is on") end
+        return up(url, method, ...)
+      end
+      GUARDED[network.upload] = true
+    end
+    local down = network.download
+    if type(down) == "function" then
+      network.download = function(url, method, ...)
+        if not is_read(url) and guarded_now() and not plain_file(url, method) then
+          return blocked("download", method, url, "not a read endpoint")
+        end
+        return down(url, method, ...)
+      end
+      GUARDED[network.download] = true
+    end
+  end
+  -- LuaSocket: while guarded, a connection may only reach this machine, and on
+  -- any other connection only chat subscribe / keep-alive lines are sent
+  local loopback = setmetatable({}, { __mode = "k" })
+  local function is_loop(h) h = tostring(h) return h == "127.0.0.1" or h == "localhost" or h == "::1" end
+  local function safe_line(data)
+    local d = tostring(data)
+    return d:find("^__SUBSCRIBE__") ~= nil or d:find("^__UNSUBSCRIBE__") ~= nil or d == "" or d:find("^%s+$") ~= nil
+  end
+  local patched = {}
+  local function patch_class(obj)
+    local okm, mt = pcall(debug.getmetatable, obj)
+    if not okm or type(mt) ~= "table" or type(mt.__index) ~= "table" or patched[mt] then return end
+    patched[mt] = true
+    local idx = mt.__index
+    local c, sd = idx.connect, idx.send
+    if type(c) == "function" then
+      idx.connect = function(self, host, ...)
+        if guarded_now() and not is_loop(host) then
+          fclog("bridge", "BLOCKED (session read-only): socket connect to " .. tostring(host))
+          return nil, "blocked by the workbench (server side read-only)"
+        end
+        loopback[self] = is_loop(host)
+        return c(self, host, ...)
+      end
+      GUARDED[idx.connect] = true
+    end
+    if type(sd) == "function" then
+      idx.send = function(self, data, ...)
+        if guarded_now() and loopback[self] ~= true then
+          if loopback[self] == nil then
+            local okp, h = pcall(self.getpeername, self)
+            loopback[self] = okp and is_loop(h) or false
+          end
+          if not loopback[self] and not safe_line(data) then
+            fclog("bridge", "BLOCKED (session read-only): socket send of " .. #tostring(data) .. " bytes")
+            return nil, "blocked by the workbench (server side read-only)"
+          end
+        end
+        return sd(self, data, ...)
+      end
+      GUARDED[idx.send] = true
+    end
+  end
+  local oks, socket = pcall(require, "socket")
+  if oks and type(socket) == "table" then
+    pcall(patch_class, BRIDGE.sock) -- the connected (client) class
+    loopback[BRIDGE.sock] = true
+    if type(socket.tcp) == "function" then
+      local okt, t = pcall(socket.tcp)
+      if okt and t then pcall(patch_class, t) pcall(function() t:close() end) end -- the master class
+    end
+    local sconnect = socket.connect
+    if type(sconnect) == "function" then
+      socket.connect = function(host, ...)
+        if guarded_now() and not is_loop(host) then
+          fclog("bridge", "BLOCKED (session read-only): socket.connect to " .. tostring(host))
+          return nil, "blocked by the workbench (server side read-only)"
+        end
+        local s2, e = sconnect(host, ...)
+        if s2 then pcall(patch_class, s2) loopback[s2] = is_loop(host) end
+        return s2, e
+      end
+      GUARDED[socket.connect] = true
+    end
+  end
+  -- the originals stay out of reach of debug.getupvalue / setupvalue
+  local gu, su = debug.getupvalue, debug.setupvalue
+  if type(gu) == "function" then
+    debug.getupvalue = function(f, i)
+      if GUARDED[f] then return nil end
+      return gu(f, i)
+    end
+    GUARDED[debug.getupvalue] = true
+  end
+  if type(su) == "function" then
+    debug.setupvalue = function(f, i, v)
+      if GUARDED[f] then return nil end
+      return su(f, i, v)
+    end
+    GUARDED[debug.setupvalue] = true
+  end
 end
 
 -- Scene changes (debug stream + snapshot refresh) and value changes.
@@ -957,6 +1779,7 @@ do
           if DEBUG_LOG and DEBUG.scenes then
             dlog("SCENE", name .. "(" .. (type(target) == "string" and target or "") .. ")")
           end
+          if BRIDGE then bsend({ t = "scene", call = name, target = type(target) == "string" and target or "" }) end
           if name == "gotoScene" and rawget(_G, "mainPlayer") then snapshot_soon("scene " .. tostring(target), 1500) end
           return fn(...)
         end
